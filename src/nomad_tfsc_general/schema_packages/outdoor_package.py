@@ -1,0 +1,718 @@
+"""The outdoor stability workflow of TFSC: entries for the outdoor sites, their
+monitoring files and the outdoor test of each device.
+
+- `TFSC_General_OutdoorSite`: one entry per outdoor site, with its details, editable
+  in the ELN; referenced by the other two.
+- `TFSC_General_OutdoorFile`: one entry per data file of an outdoor site, with
+  whatever the file holds: the site's environment, devices, or both.
+- `TFSC_General_OutdoorStabilityTest`: one entry per device and site, created by the
+  parser; it combines all files of its device and the site's environment in the
+  upload, applies an ISOS protocol (`AppliedStandard` of nomad-pv-stability-standards)
+  and draws the test.
+
+Reading the files is the job of the location modules in `file_parser/outdoor/`.
+"""
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+from baseclasses import BaseMeasurement
+from nomad.datamodel.data import ArchiveSection, EntryData
+from nomad.datamodel.metainfo.annotations import (
+    BrowserAdaptors,
+    BrowserAnnotation,
+    ELNAnnotation,
+    ELNComponentEnum,
+)
+from nomad.datamodel.metainfo.basesections import CompositeSystemReference
+from nomad.datamodel.metainfo.plot import PlotSection
+from nomad.metainfo import Datetime, MEnum, Quantity, SchemaPackage, Section, SubSection
+from nomad_pv_stability_standards.schema_packages.standard import AppliedStandard
+
+from nomad_tfsc_general.schema_packages.file_parser.outdoor import LOCATIONS
+from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
+    ENVIRONMENT_CHANNELS,
+    JV_PARAMETER_CHANNELS,
+    TRACKING_CHANNELS,
+)
+
+if TYPE_CHECKING:
+    from nomad.datamodel.datamodel import EntryArchive
+    from structlog.stdlib import BoundLogger
+
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
+        OutdoorFileData,
+        TimeSeries,
+    )
+
+m_package = SchemaPackage()
+
+#: The folder of the upload where the parser writes the test entries.
+TESTS_FOLDER = 'outdoor_tests'
+
+#: The folder of the upload where a missing site entry is created.
+SITES_FOLDER = 'outdoor_sites'
+
+
+def eln(component: ELNComponentEnum) -> ELNAnnotation:
+    return ELNAnnotation(component=component)
+
+
+def channel(table: dict, name: str) -> Quantity:
+    """The array quantity of a channel of `common.py`, in its unit."""
+    unit, description = table[name]
+    return Quantity(
+        type=np.float64,
+        shape=['*'],
+        unit=None if unit == '%' else unit,
+        description=description,
+    )
+
+
+class TFSC_General_OutdoorSite(EntryData):
+    """
+    An outdoor test site. Its files and tests reference it. Created by the outdoor
+    workflow the first time files of the site are processed and no site entry of it is
+    visible, with the defaults of the site's location module; edit it here. Publish it,
+    or keep it in an upload shared with everyone who uploads the site's data, so that
+    their uploads reference it instead of creating their own. Empty fields are filled
+    from the location module's defaults on every save.
+    """
+
+    m_def = Section(
+        label='Outdoor site',
+        a_eln=dict(
+            properties=dict(
+                order=[
+                    'name',
+                    'location_code',
+                    'latitude',
+                    'longitude',
+                    'altitude',
+                    'tilt',
+                    'azimuth',
+                    'default_standard',
+                    'description',
+                ]
+            )
+        ),
+    )
+
+    name = Quantity(type=str, a_eln=eln(ELNComponentEnum.StringEditQuantity))
+    location_code = Quantity(
+        type=MEnum(*[module.LOCATION for module in LOCATIONS]),
+        description="""
+        The location module that reads the site's files; also the folder of the site's
+        files in an upload.
+        """,
+        a_eln=eln(ELNComponentEnum.EnumEditQuantity),
+    )
+    latitude = Quantity(
+        type=np.float64,
+        unit='degree',
+        description='Degrees north.',
+        a_eln=eln(ELNComponentEnum.NumberEditQuantity),
+    )
+    longitude = Quantity(
+        type=np.float64,
+        unit='degree',
+        description='Degrees east.',
+        a_eln=eln(ELNComponentEnum.NumberEditQuantity),
+    )
+    altitude = Quantity(
+        type=np.float64,
+        unit='m',
+        description='Height above sea level.',
+        a_eln=eln(ELNComponentEnum.NumberEditQuantity),
+    )
+    tilt = Quantity(
+        type=np.float64,
+        unit='degree',
+        description='Tilt of the devices from horizontal.',
+        a_eln=eln(ELNComponentEnum.NumberEditQuantity),
+    )
+    azimuth = Quantity(
+        type=np.float64,
+        unit='degree',
+        description='Direction the devices face, from north; 180° is south.',
+        a_eln=eln(ELNComponentEnum.NumberEditQuantity),
+    )
+    default_standard = Quantity(
+        type=str,
+        description="""
+        The ISOS protocol the site's tests follow, with the choices made in
+        parentheses, e.g. `ISOS-O-2 (MPP)`. A new test applies it.
+        """,
+        a_eln=eln(ELNComponentEnum.StringEditQuantity),
+    )
+    time_zone = Quantity(
+        type=str,
+        description="""
+        Where the site's loggers' clocks run, as its location module reads the files;
+        changed only in the module.
+        """,
+    )
+    description = Quantity(
+        type=str,
+        description='Anything else about the site: mounting, instruments, pyranometer, contacts.',
+        a_eln=eln(ELNComponentEnum.RichTextEditQuantity),
+    )
+
+    def normalize(self, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
+        """Fills empty fields from the location module and makes the site findable by
+        its code (as a lab ID)."""
+        from nomad.datamodel.results import ELN, Results
+
+        from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
+
+        super().normalize(archive, logger)
+        module = location(self.location_code)
+        if module is None:
+            return
+        for key, value in site_defaults(module).items():
+            quantity = self.m_def.all_quantities[key]
+            if self.m_get(quantity) is None:
+                self.m_set(quantity, value)
+        self.time_zone = str(module.TIME_ZONE)
+        if archive.metadata is not None:
+            archive.metadata.entry_name = self.name or module.LOCATION
+        if archive.results is None:
+            archive.results = Results()
+        if archive.results.eln is None:
+            archive.results.eln = ELN()
+        archive.results.eln.lab_ids = [module.LOCATION]
+
+
+class OutdoorSeries(ArchiveSection):
+    """Values over time: `time` in seconds since `start_time`."""
+
+    start_time = Quantity(type=Datetime, description='When the series starts.')
+    time = Quantity(
+        type=np.float64,
+        shape=['*'],
+        unit='s',
+        description='Time since `start_time`.',
+        a_display={'unit': 'hour'},
+    )
+
+
+class OutdoorEnvironment(OutdoorSeries):
+    """The weather at the site."""
+
+    irradiance = channel(ENVIRONMENT_CHANNELS, 'irradiance')
+    global_horizontal_irradiance = channel(ENVIRONMENT_CHANNELS, 'global_horizontal_irradiance')
+    ambient_temperature = channel(ENVIRONMENT_CHANNELS, 'ambient_temperature')
+    module_temperature = channel(ENVIRONMENT_CHANNELS, 'module_temperature')
+    relative_humidity = channel(ENVIRONMENT_CHANNELS, 'relative_humidity')
+    wind_speed = channel(ENVIRONMENT_CHANNELS, 'wind_speed')
+    air_pressure = channel(ENVIRONMENT_CHANNELS, 'air_pressure')
+    precipitation_last_hour = channel(ENVIRONMENT_CHANNELS, 'precipitation_last_hour')
+    precipitation_last_day = channel(ENVIRONMENT_CHANNELS, 'precipitation_last_day')
+
+
+class OutdoorTracking(OutdoorSeries):
+    """A device under load: MPP tracking or a fixed load."""
+
+    load = Quantity(type=str, description='How the load is set, e.g. `MPP`, `OC` or `fixed voltage`.')
+    voltage = channel(TRACKING_CHANNELS, 'voltage')
+    current = channel(TRACKING_CHANNELS, 'current')
+    current_density = channel(TRACKING_CHANNELS, 'current_density')
+    power = channel(TRACKING_CHANNELS, 'power')
+    power_density = channel(TRACKING_CHANNELS, 'power_density')
+    efficiency = channel(TRACKING_CHANNELS, 'efficiency')
+    module_temperature = channel(TRACKING_CHANNELS, 'module_temperature')
+    irradiance = channel(TRACKING_CHANNELS, 'irradiance')
+
+
+class OutdoorJVParameters(OutdoorSeries):
+    """The figures of merit of a device's periodic J–V scans."""
+
+    scan_direction = Quantity(
+        type=str, shape=['*'], description='Direction of each scan, as the file writes it.'
+    )
+    open_circuit_voltage = channel(JV_PARAMETER_CHANNELS, 'open_circuit_voltage')
+    short_circuit_current_density = channel(JV_PARAMETER_CHANNELS, 'short_circuit_current_density')
+    short_circuit_current = channel(JV_PARAMETER_CHANNELS, 'short_circuit_current')
+    fill_factor = channel(JV_PARAMETER_CHANNELS, 'fill_factor')
+    efficiency = channel(JV_PARAMETER_CHANNELS, 'efficiency')
+    maximum_power = channel(JV_PARAMETER_CHANNELS, 'maximum_power')
+    voltage_at_maximum_power_point = channel(JV_PARAMETER_CHANNELS, 'voltage_at_maximum_power_point')
+    current_at_maximum_power_point = channel(JV_PARAMETER_CHANNELS, 'current_at_maximum_power_point')
+    irradiance = channel(JV_PARAMETER_CHANNELS, 'irradiance')
+
+
+class OutdoorDevice(ArchiveSection):
+    """What is recorded of one device (sample)."""
+
+    sample_id = Quantity(type=str, description='The sample as the file names it.')
+    sample = SubSection(
+        section_def=CompositeSystemReference,
+        description='The sample entry with the lab ID `sample_id`, where one is found.',
+    )
+    tracking = SubSection(section_def=OutdoorTracking)
+    jv_parameters = SubSection(section_def=OutdoorJVParameters)
+    area = Quantity(
+        type=np.float64,
+        unit='cm^2',
+        description='The area the current density and the efficiency refer to.',
+    )
+
+
+# Filling the sections from the readers' data.
+
+
+def series_section(section_def, series: 'TimeSeries | None', logger: 'BoundLogger'):
+    """A section of `section_def` with the values of `series`, or `None`."""
+    if series is None:
+        return None
+    section = section_def()
+    section.start_time = series.start
+    section.time = series.time
+    for name, values in [*series.channels.items(), *series.labels.items()]:
+        if name in section_def.m_def.all_quantities:
+            section.m_set(section_def.m_def.all_quantities[name], values)
+        else:
+            logger.warning('channel without quantity', channel=name, section=section_def.__name__)
+    return section
+
+
+def series_of(section) -> 'TimeSeries | None':
+    """The `TimeSeries` of a filled series section, for plotting."""
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import TimeSeries
+
+    if section is None or section.time is None or section.start_time is None:
+        return None
+    channels, labels = {}, {}
+    for name, quantity in section.m_def.all_quantities.items():
+        if name in ('time', 'start_time', 'load') or quantity.shape != ['*']:
+            continue
+        value = section.m_get(quantity)
+        if value is None:
+            continue
+        values = list(value)
+        if values and isinstance(values[0], str):
+            labels[name] = values
+        else:
+            channels[name] = np.asarray(getattr(value, 'magnitude', value), dtype=np.float64)
+    time = np.asarray(section.time.to('s').magnitude, dtype=np.float64)
+    return TimeSeries(start=section.start_time, time=time, channels=channels, labels=labels)
+
+
+def site_defaults(module) -> dict:
+    """The defaults of a site entry from its location module."""
+    defaults = dict(module.SITE)
+    if getattr(module, 'DEFAULT_STANDARD', None):
+        defaults['default_standard'] = module.DEFAULT_STANDARD
+    return defaults
+
+
+def site_path(code: str) -> str:
+    """Where a site entry is created in an upload."""
+    return f'{SITES_FOLDER}/{code}.archive.json'
+
+
+def find_site(archive: 'EntryArchive', code: str, logger: 'BoundLogger') -> str | None:
+    """A reference to a site entry of `code` the uploader can see: published ones
+    first, then the oldest; `None` where there is none or search fails."""
+    from nomad.search import MetadataPagination, search
+
+    try:
+        result = search(
+            owner='visible',
+            user_id=archive.metadata.main_author.user_id,
+            query={'entry_type': 'TFSC_General_OutdoorSite', 'results.eln.lab_ids': code},
+            pagination=MetadataPagination(page_size=20),
+        )
+    except Exception as error:
+        logger.warning('could not search the outdoor site', site=code, exc_info=error)
+        return None
+    hits = sorted(result.data, key=lambda hit: (not hit.get('published'), str(hit.get('upload_create_time'))))
+    if not hits:
+        return None
+    if len(hits) > 1:
+        logger.info('several site entries of this code; the first is taken', site=code)
+    hit = hits[0]
+    return f'../uploads/{hit["upload_id"]}/archive/{hit["entry_id"]}#data'
+
+
+def site_reference(archive: 'EntryArchive', code: str, logger: 'BoundLogger') -> str | None:
+    """A reference to the site entry of `code`: the one in this upload, else one the
+    uploader can see (`find_site`), else a new one created in this upload with the
+    location module's defaults (only during NOMAD's processing). `None` if none is
+    found and none can be created."""
+    import json
+
+    from nomad.datamodel.context import ServerContext
+    from nomad.utils import generate_entry_id
+
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
+
+    module = location(code)
+    context = archive.m_context
+    upload_id = archive.metadata.upload_id if archive.metadata else None
+    if module is None:
+        return None
+    path = site_path(code)
+    own = f'../uploads/{upload_id}/archive/{generate_entry_id(upload_id, path)}#data'
+    try:
+        exists = bool(upload_id) and context.raw_path_exists(path)
+    except Exception:
+        exists = False
+    if exists:
+        return own
+    found = find_site(archive, code, logger)
+    if found is not None or not isinstance(context, ServerContext):
+        return found
+    try:
+        site = TFSC_General_OutdoorSite(location_code=code, **site_defaults(module))
+        context.upload_files.raw_create_directory(SITES_FOLDER)  # writing does not create it
+        with context.raw_file(path, 'w') as file:
+            json.dump({'data': site.m_to_dict(with_root_def=True)}, file)
+        # allow_modify: several files may create it at once, with the same content
+        context.process_updated_raw_file(path, allow_modify=True)
+    except Exception as error:
+        logger.warning('could not create the outdoor site', site=code, exc_info=error)
+        return None
+    return own
+
+
+def site_value(site, name: str):
+    """The value `name` of a referenced site entry, or `None` where it cannot be read."""
+    try:
+        return getattr(site, name, None) if site is not None else None
+    except Exception:
+        return None
+
+
+def sample_reference(
+    archive: 'EntryArchive', sample_id: str, logger: 'BoundLogger'
+) -> CompositeSystemReference | None:
+    """A reference to the sample entry with the lab ID `sample_id`, preferring one in
+    this upload; `None` with a warning where none is found or search fails."""
+    from nomad.search import MetadataPagination, search
+
+    try:
+        result = search(
+            owner='all',
+            query={'results.eln.lab_ids': sample_id},
+            pagination=MetadataPagination(page_size=10),
+            user_id=archive.metadata.main_author.user_id,
+        )
+    except Exception as error:
+        logger.warning('could not search the sample', sample_id=sample_id, exc_info=error)
+        return None
+    hits = sorted(result.data, key=lambda hit: hit['upload_id'] != archive.metadata.upload_id)
+    if not hits:
+        logger.warning('no sample with this lab ID', sample_id=sample_id)
+        return None
+    hit = hits[0]
+    return CompositeSystemReference(
+        lab_id=sample_id,
+        name=sample_id,
+        reference=f'../uploads/{hit["upload_id"]}/archive/{hit["entry_id"]}#data',
+    )
+
+
+def find_standard(name: str) -> str | None:
+    """A reference to the standard `name` (e.g. `ISOS-O-3`) in a catalogue every user
+    can see, the one published first; `None` where there is none. After
+    `find_standard` of nomad-ready-pv."""
+    from nomad.search import MetadataPagination, search
+
+    result = search(
+        owner='visible',
+        query={'entry_type': 'StabilityStandard', 'entry_name': name},
+        pagination=MetadataPagination(page_size=1, order_by='publish_time', order='asc'),
+    )
+    if not result.data:
+        return None
+    hit = result.data[0]
+    return f'../uploads/{hit["upload_id"]}/archive/{hit["entry_id"]}#data'
+
+
+def applied_standard(written: str, logger: 'BoundLogger') -> AppliedStandard:
+    """`ISOS-O-3 (MPP)` as an applied standard referencing the catalogue's `ISOS-O-3`
+    with the variant `MPP`; the name alone where the catalogue is not found."""
+    name, _, variant = written.partition('(')
+    name, variant = name.strip(), variant.rstrip(') ').strip() or None
+    try:
+        reference = find_standard(name)
+    except Exception as error:
+        logger.warning('could not look up the standard', standard=name, exc_info=error)
+        reference = None
+    if reference is None:
+        logger.warning('no visible ISOS catalogue entry of this name', standard=name)
+    return AppliedStandard(name=name, variant=variant, standard=reference)
+
+
+class TFSC_General_OutdoorFile(BaseMeasurement, PlotSection, EntryData):
+    """
+    One data file of an outdoor site: the site's environment, devices, or both, as
+    the site's location module reads it. Made by the outdoor parser for every file a
+    location module recognizes, or by hand from a data file.
+    """
+
+    m_def = Section(
+        label='Outdoor monitoring file',
+        a_eln=dict(
+            hide=['lab_id', 'users', 'steps', 'instruments', 'results', 'atmosphere', 'method'],
+            properties=dict(order=['name', 'data_file', 'file_kind', 'datetime', 'end_time']),
+        ),
+    )
+
+    data_file = Quantity(
+        type=str,
+        description='The data file, its path in the upload.',
+        a_eln=eln(ELNComponentEnum.FileEditQuantity),
+        a_browser=BrowserAnnotation(adaptor=BrowserAdaptors.RawFileAdaptor),
+    )
+    file_kind = Quantity(type=str, description='The kind of file within its site, e.g. `weather`.')
+    end_time = Quantity(type=Datetime, description='The last time in the file.')
+    location_code = Quantity(type=str, description='The location module that read the file.')
+    site = Quantity(
+        type=TFSC_General_OutdoorSite,
+        description='The site of the file; found or created by its location code where empty.',
+        a_eln=eln(ELNComponentEnum.ReferenceEditQuantity),
+    )
+    environment = SubSection(section_def=OutdoorEnvironment)
+    devices = SubSection(section_def=OutdoorDevice, repeats=True)
+
+    def fill(self, data: 'OutdoorFileData', archive: 'EntryArchive', logger: 'BoundLogger'):
+        """Takes everything from `data`, as a location module read it."""
+        from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
+
+        module = location(data.location)
+        self.location_code = module.LOCATION
+        self.location = module.SITE.get('name')
+        self.file_kind = data.kind
+        self.method = 'Outdoor monitoring'
+        self.datetime, self.end_time = data.period()
+        self.environment = series_section(OutdoorEnvironment, data.environment, logger)
+        devices, samples = [], []
+        for device in data.devices:
+            section = OutdoorDevice(sample_id=device.sample_id, area=device.area)
+            section.tracking = series_section(OutdoorTracking, device.tracking, logger)
+            if section.tracking is not None:
+                section.tracking.load = device.load
+            section.jv_parameters = series_section(OutdoorJVParameters, device.jv_parameters, logger)
+            reference = sample_reference(archive, device.sample_id, logger)
+            if reference is not None:
+                section.sample = reference
+                samples.append(reference.m_copy())
+            devices.append(section)
+        self.devices = devices
+        self.samples = samples
+
+    def normalize(self, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
+        from nomad_tfsc_general.schema_packages.file_parser.outdoor import read
+        from nomad_tfsc_general.schema_packages.outdoor_plots import file_figures
+
+        if self.data_file and self.environment is None and not self.devices:
+            try:
+                with archive.m_context.raw_file(self.data_file, 'rb') as file:
+                    data = read(self.data_file, file.read())
+            except Exception as error:
+                logger.error('could not read the outdoor file', file=self.data_file, exc_info=error)
+                data = None
+            if data is None:
+                logger.warning('no outdoor location recognizes the file', file=self.data_file)
+            else:
+                self.fill(data, archive, logger)
+        if self.data_file and not self.name:
+            self.name = self.data_file.rsplit('/', 1)[-1]
+        if self.site is None and self.location_code:
+            self.site = site_reference(archive, self.location_code, logger)
+        super().normalize(archive, logger)
+        self.figures = file_figures(self)
+
+
+class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
+    """
+    The outdoor test of one device at one site: all files of the upload with the
+    device's data, and the site's environment over the same period, combined in time
+    order, with the ISOS protocol it follows. The parser creates one per device and
+    site; the combined data are derived again on every processing, so files added
+    later are included. Edit the applied standard and the notes.
+    """
+
+    m_def = Section(
+        label='Outdoor stability test',
+        a_eln=dict(
+            properties=dict(
+                order=[
+                    'name',
+                    'location_code',
+                    'sample_id',
+                    'efficiency_irradiance_threshold',
+                    'description',
+                ]
+            ),
+        ),
+    )
+
+    name = Quantity(type=str, a_eln=eln(ELNComponentEnum.StringEditQuantity))
+    location_code = Quantity(
+        type=MEnum(*[module.LOCATION for module in LOCATIONS]),
+        description='The site, by the code of its location module.',
+        a_eln=eln(ELNComponentEnum.EnumEditQuantity),
+    )
+    sample_id = Quantity(
+        type=str,
+        description='The device, as the files name it.',
+        a_eln=eln(ELNComponentEnum.StringEditQuantity),
+    )
+    efficiency_irradiance_threshold = Quantity(
+        type=np.float64,
+        unit='W/m^2',
+        default=200.0,
+        description='No efficiency is derived below this irradiance.',
+        a_eln=eln(ELNComponentEnum.NumberEditQuantity),
+    )
+    description = Quantity(type=str, a_eln=eln(ELNComponentEnum.RichTextEditQuantity))
+    datetime = Quantity(type=Datetime, description='The start of the device data.')
+    end_time = Quantity(type=Datetime, description='The end of the device data.')
+    duration = Quantity(
+        type=np.float64,
+        unit='s',
+        description='From the start to the end of the device data.',
+        a_display={'unit': 'hour'},
+    )
+    files = Quantity(
+        type=str,
+        shape=['*'],
+        description='The files of the upload whose data are combined here.',
+        a_browser=BrowserAnnotation(adaptor=BrowserAdaptors.RawFileAdaptor),
+    )
+    file_entries = Quantity(
+        type=TFSC_General_OutdoorFile,
+        shape=['*'],
+        description='The entries of these files.',
+    )
+    site = Quantity(
+        type=TFSC_General_OutdoorSite,
+        description='The site; found or created by the location code where empty.',
+        a_eln=eln(ELNComponentEnum.ReferenceEditQuantity),
+    )
+    sample = SubSection(section_def=CompositeSystemReference)
+    applied_standard = SubSection(
+        section_def=AppliedStandard,
+        description="""
+        The ISOS protocol the test follows, with the choices made. Set from the site's
+        default where empty; edits stay.
+        """,
+    )
+    environment = SubSection(section_def=OutdoorEnvironment)
+    device = SubSection(section_def=OutdoorDevice)
+
+    def normalize(self, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
+        from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
+        from nomad_tfsc_general.schema_packages.outdoor_plots import test_figures
+
+        super().normalize(archive, logger)
+        module = location(self.location_code)
+        if module is None or not self.sample_id:
+            return
+        if self.site is None:
+            self.site = site_reference(archive, module.LOCATION, logger)
+        if not self.name:
+            site_name = site_value(self.site, 'name') or module.SITE.get('name', module.LOCATION)
+            self.name = f'{self.sample_id} outdoors at {site_name}'
+        if archive.metadata is not None:
+            archive.metadata.entry_name = self.name
+
+        found = upload_outdoor_files(archive, module.LOCATION, logger)
+        if found is not None:
+            self.combine(found, archive, logger)
+
+        default = site_value(self.site, 'default_standard') or getattr(module, 'DEFAULT_STANDARD', None)
+        if self.applied_standard is None and default:
+            self.applied_standard = applied_standard(default, logger)
+        if self.applied_standard is not None:
+            # added or changed after NOMAD normalized the sub-sections
+            self.applied_standard.normalize(archive, logger)
+        self.figures = test_figures(self)
+
+    def combine(self, found: dict, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
+        """Derives the combined data from `found`, the data of each outdoor file of
+        the site in the upload by its path."""
+        from nomad.utils import generate_entry_id
+
+        from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import combine
+
+        threshold = (
+            self.efficiency_irradiance_threshold.to('W/m^2').magnitude
+            if self.efficiency_irradiance_threshold is not None
+            else 200.0
+        )
+        own = {
+            path: data
+            for path, data in found.items()
+            if any(d.sample_id == self.sample_id for d in data.devices)
+        }
+        test = combine(list(found.values()), self.sample_id, threshold)
+        device_series = [s for s in (test.tracking, test.jv_parameters) if s is not None]
+        start = min((s.start for s in device_series), default=None)
+        end = max((s.end for s in device_series), default=None)
+
+        def overlaps(data) -> bool:
+            """Whether the file's environment covers part of the device's period."""
+            if data.environment is None:
+                return False
+            if start is None:
+                return True
+            return data.environment.start <= end and data.environment.end >= start
+
+        used = sorted(path for path, data in found.items() if path in own or overlaps(data))
+        self.files = used
+        upload_id = archive.metadata.upload_id if archive.metadata else None
+        self.file_entries = (
+            [f'../uploads/{upload_id}/archive/{generate_entry_id(upload_id, p)}#data' for p in used]
+            if upload_id
+            else None
+        )
+        self.environment = series_section(OutdoorEnvironment, test.environment, logger)
+        self.device = OutdoorDevice(sample_id=self.sample_id, area=test.area)
+        self.device.tracking = series_section(OutdoorTracking, test.tracking, logger)
+        if self.device.tracking is not None:
+            self.device.tracking.load = test.load
+        self.device.jv_parameters = series_section(OutdoorJVParameters, test.jv_parameters, logger)
+        if start is not None:
+            self.datetime, self.end_time = start, end
+            self.duration = (end - start).total_seconds()
+        if self.sample is None:
+            self.sample = sample_reference(archive, self.sample_id, logger)
+
+
+def upload_outdoor_files(
+    archive: 'EntryArchive', code: str, logger: 'BoundLogger'
+) -> dict[str, 'OutdoorFileData'] | None:
+    """The data of every file of the upload that the location `code` recognizes, by
+    path; `None` outside NOMAD's processing, where the upload's files are not known.
+    A file that cannot be read is left out with a warning."""
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor import read, recognize
+
+    upload_files = getattr(archive.m_context, 'upload_files', None)
+    if upload_files is None:
+        return None
+    found = {}
+    for info in upload_files.raw_listdir(recursive=True, files_only=True):
+        path = info.path
+        if path.endswith(('.archive.json', '.archive.yaml')):
+            continue
+        try:
+            with upload_files.raw_file(path, 'rb') as file:
+                head = file.read(12000).decode('utf-8', errors='replace')
+            match = recognize(path, head)
+            if match is None or match[0].LOCATION != code:
+                continue
+            with upload_files.raw_file(path, 'rb') as file:
+                data = read(path, file.read())
+        except Exception as error:
+            logger.warning('could not read an outdoor file', file=path, exc_info=error)
+            continue
+        if data is not None:
+            found[path] = data
+    return found
+
+
+m_package.__init_metainfo__()
