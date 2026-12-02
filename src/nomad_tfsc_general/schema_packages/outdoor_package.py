@@ -170,10 +170,12 @@ class TFSC_General_OutdoorSite(EntryData):
         type=str,
         description="""
         Where the site's loggers' clocks run, as an IANA name, e.g. `Europe/Berlin`,
-        `Europe/Rome` or `UTC`. The site's files are read in it: their local times
-        become absolute times, and days and plots follow it. Empty: the location
-        module's default. After a change, reprocess the site's uploads so that their
-        entries are read again in the new zone.
+        `Europe/Rome` or `UTC`: information about the site. The files' local times are
+        read in it, so that they are stored as correct absolute times and days are the
+        site's days. Plots always show the times as the files hold them, each site in
+        its own local time, so a change here does not move them. Empty: the location
+        module's default. After a change, reprocess the site's uploads so that the
+        stored times follow it.
         """,
         a_eln=eln(ELNComponentEnum.StringEditQuantity),
     )
@@ -727,6 +729,13 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         shape=['*'],
         description='The entries of these files.',
     )
+    overlapping_points = Quantity(
+        type=int,
+        description="""
+        Device points held by more than one of the files, e.g. when a weekly file repeats
+        rows of the one before. Each is kept once, from the file whose data end latest.
+        """,
+    )
     site = Quantity(
         type=TFSC_General_OutdoorSite,
         description='The site; found or created by the location code where empty.',
@@ -830,6 +839,12 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         if self.device.tracking is not None:
             self.device.tracking.load = test.load
         self.device.jv_parameters = series_section(OutdoorJVParameters, test.jv_parameters, logger)
+        self.overlapping_points = test.overlapping_points
+        if test.overlapping_points:
+            logger.info(
+                'files overlap; each point kept once, from the file whose data end latest',
+                overlapping_points=test.overlapping_points,
+            )
         if start is not None:
             self.datetime, self.end_time = start, end
             self.duration = (end - start).total_seconds()

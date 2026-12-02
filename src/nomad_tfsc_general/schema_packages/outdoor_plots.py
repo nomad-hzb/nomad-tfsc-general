@@ -209,7 +209,7 @@ def local_times(series: 'TimeSeries', zone: str, index=None) -> list[str]:
 
 
 def stacked_figure(
-    named: list[tuple[str, 'TimeSeries']],
+    named: list[tuple],
     rows,
     zone: str,
     markers: bool = False,
@@ -217,23 +217,29 @@ def stacked_figure(
 ) -> dict:
     """Stacked rows with a shared time axis: the rows of `rows` that any series has
     data for; one trace per series and channel. Lines break at gaps longer than
-    `LINE_GAP`; `markers` draws points, with `lines` also lines."""
+    `LINE_GAP`; `markers` draws points, with `lines` also lines.
+
+    Times are drawn as local clock times: each item of `named` is `(name, series)` or
+    `(name, series, zone)`, and each series is drawn in its own zone (default `zone`),
+    the one its files were read in, so it shows the times the files hold. Series of
+    sites in different zones share the axis in their local times."""
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
+    named = [(item[0], item[1], item[2] if len(item) > 2 else zone) for item in named]
     shown = [
         (title, channels)
         for title, channels in rows
-        if any(_has(series, c) for _, series in named for c in channels)
+        if any(_has(series, c) for _, series, _ in named for c in channels)
     ]
     if not shown:
         return _empty_figure()
     figure = make_subplots(rows=len(shown), cols=1, shared_xaxes=True, vertical_spacing=0.04)
     mode = 'lines+markers' if markers and lines else ('markers' if markers else 'lines')
     for row, (title, channels) in enumerate(shown, start=1):
-        for name, series in named:
+        for name, series, series_zone in named:
             index = _thinned(len(series.time))
-            times = local_times(series, zone, index)
+            times = local_times(series, series_zone, index)
             for channel in channels:
                 if not _has(series, channel):
                     continue
@@ -264,7 +270,9 @@ def stacked_figure(
         nticks=8,
         tickangle=0,
     )
-    figure.update_xaxes(title_text=f'Time ({zone})', row=len(shown), col=1)
+    zones = sorted({series_zone for _, _, series_zone in named})
+    axis = f'Local time ({zones[0]})' if len(zones) == 1 else f'Local time at each site ({", ".join(zones)})'
+    figure.update_xaxes(title_text=axis, row=len(shown), col=1)
     _layout(figure, height=ROW_HEIGHT * len(shown) + FRAME_HEIGHT)
     return figure.to_plotly_json()
 

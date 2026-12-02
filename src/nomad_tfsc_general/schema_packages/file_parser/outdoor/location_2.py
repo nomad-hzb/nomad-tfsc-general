@@ -18,10 +18,17 @@ moment. The first line is the column header and starts with `Time<TAB>H elapsed<
     Tempnow, C / Airpressure, mbar / Humidity, % / Precipitation1h, mm /
     Precipitation1d, mm / Windspeed, m/s: the weather station
 
-File names: `<sample>.<channel>_<module>_outdoor_Lifetime_<YYYYMMDD>_<HHMMSS>.txt`,
-e.g. `NOMADID.Ch23_26139_outdoor_Lifetime_20261012_160914.txt`; the sample is the
-part before the first dot, as for the other TFSC files. Without it, the part before
-`_outdoor` stands for the sample.
+File names (user, 2026-12-02), and the sample taken from them, in this order:
+
+1. `<NOMAD id>.<rest>`: the NOMAD id before the first dot, as for the other TFSC files.
+   It names the sample entry where the logger's name is older than the lab's naming,
+   e.g. `PERS_VTT_250_J_1_C-1.Ch04_Jun26_Mar25-Rp-54H_outdoor_Lifetime_…` ->
+   `PERS_VTT_250_J_1_C-1`.
+2. `<channel>_<…>_<Mon><YY>-<sample>_outdoor_Lifetime_<YYYYMMDD>_<HHMMSS>.txt`: what
+   follows the first `<Mon><YY>-` after the channel, up to `_outdoor_Lifetime` (it may
+   contain `-`), e.g. `Ch04_Jun26_Mar25-Rp-54H_outdoor_Lifetime_20260813_132504.txt` ->
+   `Rp-54H`.
+3. Else the part before `_outdoor`.
 
 The single J–V sweeps of this site (`*.jv.txt` with a `Voltage (V)` table) are read
 by `get_jv_data_location_2_outdoor` in `jv_parser.py` and stay with
@@ -30,6 +37,7 @@ by `get_jv_data_location_2_outdoor` in `jv_parser.py` and stay with
 
 import io
 import os
+import re
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -115,12 +123,20 @@ def read(kind: str, content: bytes, path: str, zone=None) -> OutdoorFileData:
     return data
 
 
+#: `Ch04_Jun26_Mar25-PE-33G_outdoor_Lifetime_20260813_132504`: the sample after the
+#: channel, one more part and `<Mon><YY>-`, up to `_outdoor_Lifetime`.
+FILE_NAME = re.compile(r'^Ch\d+_[^_]+_[A-Za-z]{3}\d{2}-(?P<sample>.+?)_outdoor_Lifetime_\d{8}_\d{6}$')
+
+
 def sample_id(path: str) -> str:
-    """The sample of a lifetime file, from its name."""
+    """The sample of a lifetime file, from its name (see the module's docstring)."""
     name = os.path.basename(path)
     stem = name[: -len('.txt')] if name.lower().endswith('.txt') else name
-    if '.' in stem:
+    if '.' in stem:  # a NOMAD id given before the name, which wins
         return stem.split('.')[0]
+    match = FILE_NAME.search(stem)
+    if match:
+        return match.group('sample')
     return stem.split('_outdoor')[0]
 
 

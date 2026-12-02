@@ -26,11 +26,15 @@ class CombinedTest:
     load: str | None
     #: cm²
     area: float | None = None
+    #: Device points that more than one file holds (overlapping files); each is kept
+    #: once, from the file whose data end latest.
+    overlapping_points: int = 0
 
 
 def concatenate(series: list[TimeSeries]) -> TimeSeries | None:
-    """One series from several, sorted by time, the first of equal times kept;
-    channels missing in some series are NaN there."""
+    """One series from several, sorted by time; of points at equal times the one from
+    the series listed first is kept, so list the preferred series first. Channels
+    missing in some series are NaN there."""
     series = [s for s in series if s is not None and len(s.time)]
     if not series:
         return None
@@ -100,10 +104,16 @@ def combine(
     """The test of device `sample_id` from `files`: its tracking and J–V parameters
     over all files, the environment of the same period, and the efficiency where the
     tracking has none and an irradiance of at least `threshold` is known."""
+    # Weekly files may continue each other, overlap, or repeat everything before them.
+    # Where files overlap, the file whose data end latest wins: a later export of a
+    # growing file holds the same rows, possibly re-evaluated.
+    files = sorted(files, key=_data_end, reverse=True)
     devices = [d for f in files for d in f.devices if d.sample_id == sample_id]
     tracking = concatenate([d.tracking for d in devices])
     jv_parameters = concatenate([d.jv_parameters for d in devices])
     environment = concatenate([f.environment for f in files])
+    given = sum(len(s.time) for d in devices for s in (d.tracking, d.jv_parameters) if s is not None)
+    kept = sum(len(s.time) for s in (tracking, jv_parameters) if s is not None)
     device_series = [s for s in (tracking, jv_parameters) if s is not None]
     if environment is not None and device_series:
         start = min(s.start for s in device_series)
@@ -132,7 +142,16 @@ def combine(
         jv_parameters=jv_parameters,
         load=', '.join(sorted(loads)) or None,
         area=areas[0] if areas else None,
+        overlapping_points=given - kept,
     )
+
+
+def _data_end(data: OutdoorFileData):
+    """When the file's data end, for ordering files newest first."""
+    from datetime import datetime, timezone
+
+    end = data.period()[1]
+    return end or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def irradiance_at(series: TimeSeries, environment: TimeSeries | None) -> np.ndarray | None:

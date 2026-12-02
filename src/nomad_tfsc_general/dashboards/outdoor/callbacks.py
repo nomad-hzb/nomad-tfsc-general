@@ -167,7 +167,7 @@ def _row(ref: data.TestRef) -> dict:
         if factor is not None and value is not None:
             value = round(float(value) * factor, 3)
         elif isinstance(value, str) and key in ('start', 'last_data'):
-            value = value[:16].replace('T', ' ')
+            value = _local_text(value, summary.get('time_zone'))
         row[column] = value
     if not summary:  # processed before tests had a summary
         row['sample'] = ref.name
@@ -206,19 +206,20 @@ def _timeseries(tests, period, set_ranges):
 
     named, environments = [], set()
     for test in tests:
-        environment = _clip(test.environment, period)
+        zone = _zone_of(test)  # every series in the local time its files were read in
+        environment = _clip(test.environment, period, zone)
         if environment is not None and test.location_code not in environments:
             environments.add(test.location_code)
-            named.append((test.site_name, environment))
-        tracking = filters.apply(_clip(test.tracking, period), test.environment, set_ranges)
+            named.append((test.site_name, environment, zone))
+        tracking = filters.apply(_clip(test.tracking, period, zone), test.environment, set_ranges)
         if tracking is not None:
-            named.append((f'{test.label} tracking', tracking))
-        jv = filters.apply(_clip(test.jv_parameters, period), test.environment, set_ranges)
+            named.append((f'{test.label} tracking', tracking, zone))
+        jv = filters.apply(_clip(test.jv_parameters, period, zone), test.environment, set_ranges)
         if jv is not None:
             if environment is not None:  # the irradiance is drawn from the environment
                 jv = replace(jv, channels={k: v for k, v in jv.channels.items() if k != 'irradiance'})
-            named += by_direction([(f'{test.label} J–V', jv)])
-    return _graph(stacked_figure(named, TIMESERIES_ROWS, _zone(tests)))
+            named += [(name, series, zone) for name, series in by_direction([(f'{test.label} J–V', jv)])]
+    return _graph(stacked_figure(named, TIMESERIES_ROWS, _zone_of(tests[0])))
 
 
 def _degradation(tests, period, set_ranges):
@@ -279,9 +280,12 @@ def _selected_or_none(entry_ids) -> list:
 def _daily(tests, period, set_ranges):
     from nomad_tfsc_general.schema_packages.outdoor_plots import DAILY_ROWS, stacked_figure
 
-    named = [(test.label, _clip(_analysis_of(test, set_ranges)[0], period)) for test in tests]
-    named = [(name, series) for name, series in named if series is not None]
-    figure = stacked_figure(named, DAILY_ROWS, _zone(tests), markers=True, lines=True)
+    named = [
+        (test.label, _clip(_analysis_of(test, set_ranges)[0], period, _zone_of(test)), _zone_of(test))
+        for test in tests
+    ]
+    named = [item for item in named if item[1] is not None]
+    figure = stacked_figure(named, DAILY_ROWS, _zone_of(tests[0]), markers=True, lines=True)
     return _graph(figure)
 
 
@@ -292,7 +296,7 @@ def _correlations(tests, period, set_ranges):
     named = []
     for test in tests:
         series = test.tracking if _has(test.tracking, 'efficiency') else test.jv_parameters
-        series = filters.apply(_clip(series, period), test.environment, set_ranges)
+        series = filters.apply(_clip(series, period, _zone_of(test)), test.environment, set_ranges)
         if not _has(series, 'efficiency'):
             continue
         irradiance = filters.values_of(series, test.environment, 'irradiance')
@@ -329,20 +333,36 @@ def _selected(user_id: str, entry_ids: list[str]) -> list[data.TestData]:
 
 
 def _period(start: str | None, end: str | None):
-    """The chosen days as an aware UTC range, or `None` for all."""
+    """The chosen days `(first, last)`, each a date or `None`; `None` for all days.
+    They are local days: each site's in its own time zone (see `_clip`)."""
     if not start and not end:
         return None
-    low = datetime.fromisoformat(start[:10]).replace(tzinfo=timezone.utc) if start else None
-    high = datetime.fromisoformat(end[:10]).replace(tzinfo=timezone.utc) + timedelta(days=1) if end else None
-    return low or datetime(1970, 1, 1, tzinfo=timezone.utc), high or datetime(2100, 1, 1, tzinfo=timezone.utc)
+    first = datetime.fromisoformat(start[:10]).date() if start else None
+    last = datetime.fromisoformat(end[:10]).date() if end else None
+    return first, last
 
 
-def _clip(series, period):
+def _clip(series, period, zone: str):
+    """The part of `series` on the chosen days, as local days in `zone`."""
+    from zoneinfo import ZoneInfo
+
     from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import clip
 
     if series is None or period is None:
         return series
-    return clip(series, *period)
+    first, last = period
+    zone = ZoneInfo(zone)
+    low = (
+        datetime.combine(first, datetime.min.time(), zone)
+        if first
+        else datetime(1970, 1, 1, tzinfo=timezone.utc)
+    )
+    high = (
+        datetime.combine(last + timedelta(days=1), datetime.min.time(), zone)
+        if last
+        else datetime(2100, 1, 1, tzinfo=timezone.utc)
+    )
+    return clip(series, low, high - timedelta(microseconds=1))
 
 
 def _analysis_of(test: data.TestData, set_ranges: list):
@@ -378,12 +398,25 @@ def _has(series, channel: str) -> bool:
     return values is not None and bool(np.isfinite(values).any())
 
 
-def _zone(tests) -> str:
-    """The sites' time zone, or UTC where the tests are in several."""
+def _zone_of(test) -> str:
+    """The time zone the test's files were read in, so its plots show their times."""
     from nomad_tfsc_general.schema_packages.outdoor_plots import zone_of
 
-    zones = {test.summary.get('time_zone') or zone_of(test.location_code) for test in tests}
-    return zones.pop() if len(zones) == 1 else 'UTC'
+    return test.summary.get('time_zone') or zone_of(test.location_code)
+
+
+def _local_text(value: str, zone: str | None) -> str:
+    """An ISO time as stored (UTC), written as local time of `zone`."""
+    from nomad_tfsc_general.schema_packages.outdoor_package import valid_zone
+
+    try:
+        moment = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        local = valid_zone(zone)
+        if local is not None:
+            moment = moment.astimezone(local)
+        return moment.strftime('%Y-%m-%d %H:%M')
+    except ValueError:
+        return value[:16].replace('T', ' ')
 
 
 def _graph(figure: dict):
