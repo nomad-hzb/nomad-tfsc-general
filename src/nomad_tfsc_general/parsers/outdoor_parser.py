@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from nomad.datamodel.context import ServerContext
 from nomad.parsing import MatchingParser
 
-from nomad_tfsc_general.schema_packages.file_parser.outdoor import read, recognize
+from nomad_tfsc_general.schema_packages.file_parser.outdoor import recognize
 from nomad_tfsc_general.schema_packages.outdoor_package import (
     TESTS_FOLDER,
     TFSC_General_OutdoorFile,
@@ -39,16 +39,15 @@ class TFSCOutdoorParser(MatchingParser):
         path = archive.metadata.mainfile if archive.metadata and archive.metadata.mainfile else None
         path = path or os.path.basename(mainfile)
         entry = TFSC_General_OutdoorFile(data_file=path, name=os.path.basename(path))
+        # in the archive first, so that the site entry can be found and read
+        archive.data = entry
+        archive.metadata.entry_name = os.path.basename(path)
         data = None
         try:
             with open(mainfile, 'rb') as file:
-                data = read(path, file.read())
+                data = entry.load(archive, logger, file.read())  # in the site's time zone
         except Exception as error:
             logger.error('could not read the outdoor file', exc_info=error)
-        if data is not None:
-            entry.fill(data, archive, logger)
-        archive.data = entry
-        archive.metadata.entry_name = os.path.basename(path)
         if data is not None:
             refresh_tests(archive, path, data, logger)
 
@@ -56,8 +55,10 @@ class TFSCOutdoorParser(MatchingParser):
 def refresh_tests(archive: 'EntryArchive', path: str, data: 'OutdoorFileData', logger: 'BoundLogger'):
     """Has NOMAD process the test entries this file adds to: those of its devices,
     created where missing, and for a file with the site's environment, every test of
-    the site. A test that already lists the file is left alone, so that a large
-    upload does not process its tests once per file. Only during NOMAD's processing."""
+    the site. A test that already lists the file and was processed after the file
+    last changed is left alone, so that a large upload does not process its tests
+    once per file, while a replaced file (e.g. a growing lifetime file uploaded again)
+    refreshes them. Only during NOMAD's processing."""
     context = archive.m_context
     if not isinstance(context, ServerContext):
         return
@@ -82,7 +83,7 @@ def refresh_tests(archive: 'EntryArchive', path: str, data: 'OutdoorFileData', l
                 context.upload_files.raw_create_directory(TESTS_FOLDER)
                 with context.raw_file(test, 'w') as file:
                     json.dump({'data': skeleton.m_to_dict(with_root_def=True)}, file)
-            elif _lists(archive, test, path):
+            elif _up_to_date(archive, test, path):
                 continue
             # allow_modify: several files may create or refresh the same test at once
             context.process_updated_raw_file(test, allow_modify=True)
@@ -90,13 +91,25 @@ def refresh_tests(archive: 'EntryArchive', path: str, data: 'OutdoorFileData', l
             logger.warning('could not create or refresh an outdoor test', test=test, exc_info=error)
 
 
-def _lists(archive: 'EntryArchive', test: str, path: str) -> bool:
-    """Whether the processed test entry at `test` already lists the file `path`."""
+def _up_to_date(archive: 'EntryArchive', test: str, path: str) -> bool:
+    """Whether the processed test entry at `test` lists the file `path` and was
+    processed after the file last changed; `False` where either is unknown."""
+    from datetime import datetime, timezone
+
     from nomad.utils import generate_entry_id
 
+    context = archive.m_context
     upload_id = archive.metadata.upload_id
     try:
-        processed = archive.m_context.load_archive(generate_entry_id(upload_id, test), upload_id, None)
-        return path in (processed.data.files or [])
+        processed = context.load_archive(generate_entry_id(upload_id, test), upload_id, None)
+        if path not in (processed.data.files or []):
+            return False
+        processed_at = processed.metadata.last_processing_time
+        changed = os.path.getmtime(context.upload_files.raw_file_object(path).os_path)
+        if processed_at is None:
+            return False
+        if processed_at.tzinfo is None:
+            processed_at = processed_at.replace(tzinfo=timezone.utc)
+        return processed_at > datetime.fromtimestamp(changed, tz=timezone.utc)
     except Exception:
         return False

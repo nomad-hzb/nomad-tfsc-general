@@ -12,16 +12,18 @@ A location module has no NOMAD imports. It provides:
 - `SITE`: defaults of the site's entry (`TFSC_General_OutdoorSite`): `name`,
   `latitude`, `longitude`, `altitude`, `tilt`, `azimuth`, all optional but `name`.
   They fill a new site entry and its empty fields; the entry, editable in the ELN, wins.
-- `TIME_ZONE`: where the logger's clock runs, for times written without zone. Only
-  here: the files are read with it before any entry exists.
-- `DEFAULT_STANDARD`: the ISOS protocol the site's tests follow, e.g. `ISOS-O-3`,
-  with its choices in parentheses where any, or `None`; the default of the site
-  entry's `default_standard`.
+- `TIME_ZONE`: where the logger's clock runs, for times written without zone: the
+  default of the site entry's `time_zone`, which wins. `read` gets the site entry's
+  zone as `zone`.
+- `DEFAULT_STANDARD`: the ISOS outdoor protocol the site's tests follow (`ISOS-O-1`,
+  `ISOS-O-2` or `ISOS-O-3`), with its choices in parentheses where any, e.g.
+  `ISOS-O-2 (MPP)`, or `None`; the default of the site entry's `default_standard`
+  (a dropdown) and `default_variant`.
 - `recognize(path, head) -> kind | None`: the kind of file at `path` from its name
   and its first bytes `head` (text, `None` for a binary file); `None` if it is no
   file of this site. Must be fast and must never raise.
-- `read(kind, content, path) -> OutdoorFileData`: everything in the file, with
-  values in the units of `common.py`.
+- `read(kind, content, path, zone=None) -> OutdoorFileData`: everything in the file,
+  with values in the units of `common.py` and times in `zone` (default `TIME_ZONE`).
 
 The three kinds of this site show the usual combinations: one file for the weather
 station, one file per device, and one file for the weather and all devices together.
@@ -94,7 +96,8 @@ def recognize(path: str, head: str | None) -> str | None:
     return match.group('kind') if match else None
 
 
-def read(kind: str, content: bytes, path: str) -> OutdoorFileData:
+def read(kind: str, content: bytes, path: str, zone=None) -> OutdoorFileData:
+    zone = zone or TIME_ZONE
     text = decode(content)
     lines = text.splitlines()
     header = FIRST_LINE.match(lines[0])
@@ -110,32 +113,32 @@ def read(kind: str, content: bytes, path: str) -> OutdoorFileData:
     data = OutdoorFileData(location=LOCATION, kind=kind)
 
     if kind == 'weather':
-        data.environment = _series(table, WEATHER_COLUMNS)
+        data.environment = _series(table, WEATHER_COLUMNS, zone)
     elif kind == 'device':
-        data.devices.append(_device(sample, table, DEVICE_COLUMNS, meta.get('load')))
+        data.devices.append(_device(sample, table, DEVICE_COLUMNS, meta.get('load'), zone))
     elif kind == 'jv parameters':
-        series = _series(table, JV_COLUMNS, labels={'direction': 'scan_direction'})
+        series = _series(table, JV_COLUMNS, zone, labels={'direction': 'scan_direction'})
         data.devices.append(DeviceData(sample_id=sample, jv_parameters=series))
     elif kind == 'combined':
-        data.environment = _series(table, WEATHER_COLUMNS)
+        data.environment = _series(table, WEATHER_COLUMNS, zone)
         # device columns are written `<sample> <column>`
         samples = sorted({c.split(' ')[0] for c in table.columns if ' ' in c})
         for each in samples:
             columns = {f'{each} {column}': name for column, name in DEVICE_COLUMNS.items()}
-            data.devices.append(_device(each, table, columns, meta.get('load')))
+            data.devices.append(_device(each, table, columns, meta.get('load'), zone))
     return data
 
 
-def _series(table, columns: dict, labels: dict | None = None):
+def _series(table, columns: dict, zone, labels: dict | None = None):
     channels = {name: table[column] for column, name in columns.items() if column in table}
     texts = {
         name: table[column].astype(str).tolist() for column, name in (labels or {}).items() if column in table
     }
-    return series_from_times(table['time'], TIME_ZONE, channels, texts)
+    return series_from_times(table['time'], zone, channels, texts)
 
 
-def _device(sample: str, table, columns: dict, load: str | None) -> DeviceData:
-    tracking = _series(table, columns)
+def _device(sample: str, table, columns: dict, load: str | None, zone) -> DeviceData:
+    tracking = _series(table, columns, zone)
     voltage = tracking.channels.get('voltage')
     current_density = tracking.channels.get('current_density')
     if voltage is not None and current_density is not None:

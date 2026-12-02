@@ -12,7 +12,7 @@ from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
 )
 
 #: Below this irradiance (W/m²) no efficiency is derived: the ratio is too noisy.
-EFFICIENCY_IRRADIANCE_THRESHOLD = 200.0
+EFFICIENCY_IRRADIANCE_THRESHOLD = 100.0
 
 
 @dataclass

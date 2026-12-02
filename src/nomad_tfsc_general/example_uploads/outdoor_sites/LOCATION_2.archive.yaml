@@ -1,0 +1,8 @@
+data:
+  m_def: nomad_tfsc_general.schema_packages.outdoor_package.TFSC_General_OutdoorSite
+  location_code: LOCATION_2
+  name: Location 2
+  description: 'Outdoor site with periodic J–V scans of modules and a weather station
+    (pyranometer, air temperature, humidity, pressure, precipitation, wind). Enter the
+    coordinates, tilt and azimuth, and check the default standard (ISOS-O-3) before
+    publishing.'

@@ -48,12 +48,12 @@ LOCATION = 'LOCATION_2'
 # TODO: name, coordinates, tilt and azimuth of the site.
 SITE = {'name': 'Location 2'}
 
-# TODO: confirm; the daylight in the data fits central Europe in October.
+# The default of the site entry's time zone, which wins; the daylight in the data fits
+# central Europe in October. TODO: confirm.
 TIME_ZONE = ZoneInfo('Europe/Berlin')
 
-# TODO: confirm the level: J–V scans under sunlight are ISOS-O-2; the load between scans
-# (MPP, OC, …) is its variant.
-DEFAULT_STANDARD = 'ISOS-O-2'
+# The default of the site entry's standard (a dropdown there); ISOS-O-3 (user, 2026-12-02).
+DEFAULT_STANDARD = 'ISOS-O-3'
 
 #: The start of the header line of a lifetime file.
 HEADER_START = 'Time\tH elapsed\t'
@@ -96,13 +96,14 @@ def recognize(path: str, head: str | None) -> str | None:
     return None
 
 
-def read(kind: str, content: bytes, path: str) -> OutdoorFileData:
+def read(kind: str, content: bytes, path: str, zone=None) -> OutdoorFileData:
+    zone = zone or TIME_ZONE
     table = pd.read_csv(io.StringIO(decode(content)), sep='\t')
     table.columns = [column.strip() for column in table.columns]
     times = pd.to_datetime(table['Time'].astype(str).str.strip(), format='%Y%m%d_%H%M%S')
     data = OutdoorFileData(location=LOCATION, kind=kind)
-    data.environment = series_from_times(times, TIME_ZONE, _channels(table, WEATHER_COLUMNS))
-    jv = series_from_times(times, TIME_ZONE, _channels(table, JV_COLUMNS))
+    data.environment = series_from_times(times, zone, _channels(table, WEATHER_COLUMNS))
+    jv = series_from_times(times, zone, _channels(table, JV_COLUMNS))
     area = pd.to_numeric(table.get(AREA_COLUMN), errors='coerce') if AREA_COLUMN in table else None
     data.devices.append(
         DeviceData(

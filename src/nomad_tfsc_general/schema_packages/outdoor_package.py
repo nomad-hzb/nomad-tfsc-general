@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from baseclasses import BaseMeasurement
+from baseclasses.solar_energy.mpp_tracking import StabilityFiguresOfMerit
 from nomad.datamodel.data import ArchiveSection, EntryData
 from nomad.datamodel.metainfo.annotations import (
     BrowserAdaptors,
@@ -30,6 +31,8 @@ from nomad.metainfo import Datetime, MEnum, Quantity, SchemaPackage, Section, Su
 from nomad_pv_stability_standards.schema_packages.standard import AppliedStandard
 
 from nomad_tfsc_general.schema_packages.file_parser.outdoor import LOCATIONS
+from nomad_tfsc_general.schema_packages.file_parser.outdoor.analysis import DAILY_CHANNELS
+from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import EFFICIENCY_IRRADIANCE_THRESHOLD
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
     ENVIRONMENT_CHANNELS,
     JV_PARAMETER_CHANNELS,
@@ -52,6 +55,14 @@ TESTS_FOLDER = 'outdoor_tests'
 
 #: The folder of the upload where a missing site entry is created.
 SITES_FOLDER = 'outdoor_sites'
+
+#: The outdoor protocols of the ISOS catalogue (nomad-pv-stability-standards), offered
+#: as a site's default standard, with what each fixes (Khenkin et al. 2020, Table 1).
+OUTDOOR_STANDARDS = {
+    'ISOS-O-1': 'Outdoors; periodic J–V scans under a solar simulator. Load: MPP, OC or fixed voltage.',
+    'ISOS-O-2': 'Outdoors; periodic J–V scans under sunlight. Load: MPP, OC or fixed voltage.',
+    'ISOS-O-3': 'Outdoors; MPP tracking under sunlight and periodic J–V scans under a solar simulator.',
+}
 
 
 def eln(component: ELNComponentEnum) -> ELNAnnotation:
@@ -91,7 +102,9 @@ class TFSC_General_OutdoorSite(EntryData):
                     'altitude',
                     'tilt',
                     'azimuth',
+                    'time_zone',
                     'default_standard',
+                    'default_variant',
                     'description',
                 ]
             )
@@ -138,19 +151,31 @@ class TFSC_General_OutdoorSite(EntryData):
         a_eln=eln(ELNComponentEnum.NumberEditQuantity),
     )
     default_standard = Quantity(
+        type=MEnum(*OUTDOOR_STANDARDS, m_descriptions=OUTDOOR_STANDARDS),
+        description="""
+        The ISOS outdoor protocol the site's tests follow. A new test applies it, with
+        `default_variant`.
+        """,
+        a_eln=eln(ELNComponentEnum.EnumEditQuantity),
+    )
+    default_variant = Quantity(
         type=str,
         description="""
-        The ISOS protocol the site's tests follow, with the choices made in
-        parentheses, e.g. `ISOS-O-2 (MPP)`. A new test applies it.
+        The choices made among the protocol's options, e.g. the load between scans for
+        ISOS-O-1 and ISOS-O-2: `MPP`, `OC` or `fixed voltage`. Empty where none.
         """,
         a_eln=eln(ELNComponentEnum.StringEditQuantity),
     )
     time_zone = Quantity(
         type=str,
         description="""
-        Where the site's loggers' clocks run, as its location module reads the files;
-        changed only in the module.
+        Where the site's loggers' clocks run, as an IANA name, e.g. `Europe/Berlin`,
+        `Europe/Rome` or `UTC`. The site's files are read in it: their local times
+        become absolute times, and days and plots follow it. Empty: the location
+        module's default. After a change, reprocess the site's uploads so that their
+        entries are read again in the new zone.
         """,
+        a_eln=eln(ELNComponentEnum.StringEditQuantity),
     )
     description = Quantity(
         type=str,
@@ -159,8 +184,8 @@ class TFSC_General_OutdoorSite(EntryData):
     )
 
     def normalize(self, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
-        """Fills empty fields from the location module and makes the site findable by
-        its code (as a lab ID)."""
+        """Fills empty fields from the location module, checks the time zone and makes
+        the site findable by its code (as a lab ID)."""
         from nomad.datamodel.results import ELN, Results
 
         from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
@@ -173,7 +198,13 @@ class TFSC_General_OutdoorSite(EntryData):
             quantity = self.m_def.all_quantities[key]
             if self.m_get(quantity) is None:
                 self.m_set(quantity, value)
-        self.time_zone = str(module.TIME_ZONE)
+        self.time_zone = self.time_zone.strip()
+        if valid_zone(self.time_zone) is None:
+            logger.error(
+                "unknown time zone; the site's files are read in the location module's default",
+                time_zone=self.time_zone,
+                default=str(module.TIME_ZONE),
+            )
         if archive.metadata is not None:
             archive.metadata.entry_name = self.name or module.LOCATION
         if archive.results is None:
@@ -258,6 +289,59 @@ class OutdoorDevice(ArchiveSection):
     )
 
 
+class OutdoorDaily(OutdoorSeries):
+    """One value per calendar day in the site's time zone, at the day's local midnight.
+    See `file_parser/outdoor/analysis.py` for the definitions."""
+
+    insolation = channel(DAILY_CHANNELS, 'insolation')
+    energy = channel(DAILY_CHANNELS, 'energy')
+    median_efficiency = channel(DAILY_CHANNELS, 'median_efficiency')
+    max_efficiency = channel(DAILY_CHANNELS, 'max_efficiency')
+    normalized_efficiency = channel(DAILY_CHANNELS, 'normalized_efficiency')
+    performance_ratio = channel(DAILY_CHANNELS, 'performance_ratio')
+    mean_ambient_temperature = channel(DAILY_CHANNELS, 'mean_ambient_temperature')
+    mean_module_temperature = channel(DAILY_CHANNELS, 'mean_module_temperature')
+
+
+class OutdoorSummary(ArchiveSection):
+    """The test in a few numbers, searchable: the dashboard's overview reads these."""
+
+    location_code = Quantity(type=str, description='The site, by its location code.')
+    site_name = Quantity(type=str, description='The name of the site.')
+    sample_id = Quantity(type=str, description='The device.')
+    time_zone = Quantity(type=str, description='The time zone of the site, for days and plots.')
+    start = Quantity(type=Datetime, description='The first device data.')
+    last_data = Quantity(type=Datetime, description='The last device data.')
+    days_outdoors = Quantity(type=np.float64, description='From start to last data, in days.')
+    efficiency_source = Quantity(type=str, description='`tracking` or `J–V scans`.')
+    energy_method = Quantity(type=str, description='How the energy was found.')
+    reference_efficiency = Quantity(
+        type=np.float64, description='The efficiency normalized to, in %: given or the first day.'
+    )
+    latest_efficiency = Quantity(type=np.float64, description='Median efficiency of the last day, in %.')
+    latest_normalized_efficiency = Quantity(
+        type=np.float64, description='Normalized efficiency of the last day with one.'
+    )
+    t95 = Quantity(
+        type=np.float64,
+        unit='s',
+        description='From the first data to noon of the first day whose normalized efficiency, '
+        'as a median over that day and the 2 days before, is below 0.95; it may recover later.',
+        a_display={'unit': 'hour'},
+    )
+    t80 = Quantity(
+        type=np.float64,
+        unit='s',
+        description='From the first data to noon of the first day whose normalized efficiency, '
+        'as a median over that day and the 2 days before, is below 0.80; it may recover later.',
+        a_display={'unit': 'hour'},
+    )
+    total_insolation = Quantity(type=np.float64, unit='kWh/m^2', description='Irradiation over the test.')
+    total_energy = Quantity(
+        type=np.float64, unit='Wh', description='Energy delivered over the test; may be an estimate.'
+    )
+
+
 # Filling the sections from the readers' data.
 
 
@@ -301,8 +385,13 @@ def series_of(section) -> 'TimeSeries | None':
 def site_defaults(module) -> dict:
     """The defaults of a site entry from its location module."""
     defaults = dict(module.SITE)
+    defaults['time_zone'] = str(module.TIME_ZONE)
     if getattr(module, 'DEFAULT_STANDARD', None):
-        defaults['default_standard'] = module.DEFAULT_STANDARD
+        # `ISOS-O-2 (MPP)`: the protocol, and the choices in parentheses
+        name, _, variant = module.DEFAULT_STANDARD.partition('(')
+        defaults['default_standard'] = name.strip()
+        if variant.rstrip(') ').strip():
+            defaults['default_variant'] = variant.rstrip(') ').strip()
     return defaults
 
 
@@ -374,6 +463,28 @@ def site_reference(archive: 'EntryArchive', code: str, logger: 'BoundLogger') ->
         logger.warning('could not create the outdoor site', site=code, exc_info=error)
         return None
     return own
+
+
+def valid_zone(name: str | None):
+    """The time zone of the IANA name `name`, or `None` if there is none of that name."""
+    from zoneinfo import ZoneInfo
+
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return None
+
+
+def site_zone(site, module, logger: 'BoundLogger | None' = None):
+    """The time zone to read a site's files in: the site entry's, else the location
+    module's default (also where the entry's name is unknown, with a warning)."""
+    name = site_value(site, 'time_zone')
+    zone = valid_zone(name)
+    if name and zone is None and logger is not None:
+        logger.warning('unknown time zone in the site entry; the default is used', time_zone=name)
+    return zone or module.TIME_ZONE
 
 
 def site_value(site, name: str):
@@ -474,8 +585,34 @@ class TFSC_General_OutdoorFile(BaseMeasurement, PlotSection, EntryData):
         description='The site of the file; found or created by its location code where empty.',
         a_eln=eln(ELNComponentEnum.ReferenceEditQuantity),
     )
+    time_zone = Quantity(
+        type=str,
+        description="The time zone the file's local times were read in: the site entry's.",
+    )
     environment = SubSection(section_def=OutdoorEnvironment)
     devices = SubSection(section_def=OutdoorDevice, repeats=True)
+
+    def load(self, archive: 'EntryArchive', logger: 'BoundLogger', content: bytes | None = None):
+        """Reads `data_file` in the time zone of its site entry (found or created first)
+        and takes everything from it; returns what was read, or `None` where no location
+        recognizes the file."""
+        from nomad_tfsc_general.schema_packages.file_parser.outdoor import read, recognize
+
+        if content is None:
+            with archive.m_context.raw_file(self.data_file, 'rb') as file:
+                content = file.read()
+        found = recognize(self.data_file, content[:12000].decode('utf-8', errors='replace'))
+        if found is None:
+            logger.warning('no outdoor location recognizes the file', file=self.data_file)
+            return None
+        module = found[0]
+        if self.site is None:
+            self.site = site_reference(archive, module.LOCATION, logger)
+        zone = site_zone(self.site, module, logger)
+        data = read(self.data_file, content, zone)
+        self.fill(data, archive, logger)
+        self.time_zone = str(zone)
+        return data
 
     def fill(self, data: 'OutdoorFileData', archive: 'EntryArchive', logger: 'BoundLogger'):
         """Takes everything from `data`, as a location module read it."""
@@ -504,20 +641,13 @@ class TFSC_General_OutdoorFile(BaseMeasurement, PlotSection, EntryData):
         self.samples = samples
 
     def normalize(self, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
-        from nomad_tfsc_general.schema_packages.file_parser.outdoor import read
         from nomad_tfsc_general.schema_packages.outdoor_plots import file_figures
 
         if self.data_file and self.environment is None and not self.devices:
             try:
-                with archive.m_context.raw_file(self.data_file, 'rb') as file:
-                    data = read(self.data_file, file.read())
+                self.load(archive, logger)
             except Exception as error:
                 logger.error('could not read the outdoor file', file=self.data_file, exc_info=error)
-                data = None
-            if data is None:
-                logger.warning('no outdoor location recognizes the file', file=self.data_file)
-            else:
-                self.fill(data, archive, logger)
         if self.data_file and not self.name:
             self.name = self.data_file.rsplit('/', 1)[-1]
         if self.site is None and self.location_code:
@@ -544,6 +674,7 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
                     'location_code',
                     'sample_id',
                     'efficiency_irradiance_threshold',
+                    'reference_efficiency',
                     'description',
                 ]
             ),
@@ -564,8 +695,16 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
     efficiency_irradiance_threshold = Quantity(
         type=np.float64,
         unit='W/m^2',
-        default=200.0,
+        default=EFFICIENCY_IRRADIANCE_THRESHOLD,
         description='No efficiency is derived below this irradiance.',
+        a_eln=eln(ELNComponentEnum.NumberEditQuantity),
+    )
+    reference_efficiency = Quantity(
+        type=np.float64,
+        description="""
+        The efficiency, in %, that the normalized efficiency and T95/T80 refer to. Empty:
+        the median efficiency of the first day with enough data.
+        """,
         a_eln=eln(ELNComponentEnum.NumberEditQuantity),
     )
     description = Quantity(type=str, a_eln=eln(ELNComponentEnum.RichTextEditQuantity))
@@ -593,6 +732,10 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         description='The site; found or created by the location code where empty.',
         a_eln=eln(ELNComponentEnum.ReferenceEditQuantity),
     )
+    time_zone = Quantity(
+        type=str,
+        description="The time zone the files were read in and the days follow: the site entry's.",
+    )
     sample = SubSection(section_def=CompositeSystemReference)
     applied_standard = SubSection(
         section_def=AppliedStandard,
@@ -603,6 +746,12 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
     )
     environment = SubSection(section_def=OutdoorEnvironment)
     device = SubSection(section_def=OutdoorDevice)
+    daily = SubSection(section_def=OutdoorDaily)
+    summary = SubSection(section_def=OutdoorSummary)
+    figures_of_merit = SubSection(
+        section_def=StabilityFiguresOfMerit,
+        description='T95 and T80 as in `summary`, for tools that read the baseclasses section.',
+    )
 
     def normalize(self, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
         from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
@@ -620,11 +769,16 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         if archive.metadata is not None:
             archive.metadata.entry_name = self.name
 
-        found = upload_outdoor_files(archive, module.LOCATION, logger)
+        zone = site_zone(self.site, module, logger)
+        self.time_zone = str(zone)
+        found = upload_outdoor_files(archive, module.LOCATION, logger, zone)
         if found is not None:
             self.combine(found, archive, logger)
 
-        default = site_value(self.site, 'default_standard') or getattr(module, 'DEFAULT_STANDARD', None)
+        default = getattr(module, 'DEFAULT_STANDARD', None)
+        if site_value(self.site, 'default_standard'):
+            variant = site_value(self.site, 'default_variant')
+            default = site_value(self.site, 'default_standard') + (f' ({variant})' if variant else '')
         if self.applied_standard is None and default:
             self.applied_standard = applied_standard(default, logger)
         if self.applied_standard is not None:
@@ -642,7 +796,7 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         threshold = (
             self.efficiency_irradiance_threshold.to('W/m^2').magnitude
             if self.efficiency_irradiance_threshold is not None
-            else 200.0
+            else EFFICIENCY_IRRADIANCE_THRESHOLD
         )
         own = {
             path: data
@@ -681,13 +835,38 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
             self.duration = (end - start).total_seconds()
         if self.sample is None:
             self.sample = sample_reference(archive, self.sample_id, logger)
+        self.analyse(test, logger)
+
+    def analyse(self, test, logger: 'BoundLogger') -> None:
+        """Derives the daily values, the normalized degradation, T95/T80 and the
+        summary from the combined data `test`."""
+        from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
+        from nomad_tfsc_general.schema_packages.file_parser.outdoor.analysis import analyse
+
+        module = location(self.location_code)
+        result = analyse(test, valid_zone(self.time_zone) or module.TIME_ZONE, self.reference_efficiency)
+        self.daily = series_section(OutdoorDaily, result.daily, logger)
+        values = {k: v for k, v in result.summary.items() if v is not None}
+        self.summary = OutdoorSummary(
+            location_code=module.LOCATION,
+            site_name=site_value(self.site, 'name') or module.SITE.get('name'),
+            sample_id=self.sample_id,
+            time_zone=self.time_zone,
+            **values,
+        )
+        self.figures_of_merit = (
+            StabilityFiguresOfMerit(T95=result.lifetimes.get('T95'), T80=result.lifetimes.get('T80'))
+            if result.lifetimes
+            else None
+        )
 
 
 def upload_outdoor_files(
-    archive: 'EntryArchive', code: str, logger: 'BoundLogger'
+    archive: 'EntryArchive', code: str, logger: 'BoundLogger', zone=None
 ) -> dict[str, 'OutdoorFileData'] | None:
     """The data of every file of the upload that the location `code` recognizes, by
-    path; `None` outside NOMAD's processing, where the upload's files are not known.
+    path, with local times read in `zone`; `None` outside NOMAD's processing, where the
+    upload's files are not known.
     A file that cannot be read is left out with a warning."""
     from nomad_tfsc_general.schema_packages.file_parser.outdoor import read, recognize
 
@@ -706,7 +885,7 @@ def upload_outdoor_files(
             if match is None or match[0].LOCATION != code:
                 continue
             with upload_files.raw_file(path, 'rb') as file:
-                data = read(path, file.read())
+                data = read(path, file.read(), zone)
         except Exception as error:
             logger.warning('could not read an outdoor file', file=path, exc_info=error)
             continue

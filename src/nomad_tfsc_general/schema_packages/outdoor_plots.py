@@ -1,10 +1,12 @@
-"""Figures of the outdoor entries, for NOMAD's new GUI: stacked rows over a calendar
-time axis in the site's time zone.
+"""Figures of the outdoor workflow, shared by the entries and the outdoor dashboard:
+stacked rows over a calendar time axis, normalized degradation over days outdoors, and
+efficiency against irradiance or temperature.
 
 Settings the new GUI needs (learned in nomad-ready-pv): it replaces the figure's
 template, so hovering and zooming are set explicitly; a legend at the right is cut
 off, so it stands above; Plotly ignores time zones, so times are written as local
-times of the site and the zone is named on the axis.
+times of the site and the zone is named on the axis. Backgrounds are transparent, so
+the figures read in light and dark mode.
 """
 
 from dataclasses import replace
@@ -13,11 +15,19 @@ from typing import TYPE_CHECKING
 import numpy as np
 from nomad.datamodel.metainfo.plot import PlotlyFigure
 
+# W/m²: below it efficiencies are left out, in the file entries' plots as in the test
+# entries (there it is set per test); the stored values stay.
+from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import (
+    EFFICIENCY_IRRADIANCE_THRESHOLD,
+)
+
 if TYPE_CHECKING:
     from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import TimeSeries
 
 #: At most this many points per trace; longer series are thinned evenly.
 MAX_POINTS = 4000
+#: s: lines are broken where points are further apart, e.g. over night.
+LINE_GAP = 3600.0
 
 #: px: the height of one row, and of everything around the rows.
 ROW_HEIGHT = 170
@@ -46,6 +56,22 @@ JV_ROWS = [
     ('V<sub>oc</sub> (V)', ['open_circuit_voltage']),
     ('J<sub>sc</sub> (mA/cm²)', ['short_circuit_current_density']),
 ]
+#: The device under the weather: the test entry's overview and the dashboard's.
+TEST_ROWS = [
+    ('Irradiance (W/m²)', ['irradiance', 'global_horizontal_irradiance']),
+    ('Temperature (°C)', ['ambient_temperature', 'module_temperature']),
+    ('Power density (mW/cm²)', ['power_density']),
+    ('Efficiency (%)', ['efficiency']),
+    ('P<sub>MPP</sub> (mW)', ['maximum_power']),
+]
+DAILY_ROWS = [
+    ('Normalized efficiency', ['normalized_efficiency']),
+    ('Median PCE (%)', ['median_efficiency']),
+    ('Energy (Wh)', ['energy']),
+    ('Insolation (kWh/m²)', ['insolation']),
+    ('Performance ratio (%)', ['performance_ratio']),
+    ('Mean temperature (°C)', ['mean_ambient_temperature', 'mean_module_temperature']),
+]
 NAMES = {
     'irradiance': 'irradiance (plane of array)',
     'global_horizontal_irradiance': 'global horizontal irradiance',
@@ -53,85 +79,99 @@ NAMES = {
     'module_temperature': 'module',
     'precipitation_last_hour': 'last hour',
     'precipitation_last_day': 'last day',
+    'mean_ambient_temperature': 'ambient',
+    'mean_module_temperature': 'module',
 }
 
-#: W/m²: in the file entries' plots, efficiencies below this irradiance are left out,
-#: as in the test entries (there it is set per test); the stored values stay.
-EFFICIENCY_IRRADIANCE_THRESHOLD = 200.0
+
+#: Fractions of the reference efficiency drawn as lines in the degradation figure.
+LIFETIME_LEVELS = {'T95': 0.95, 'T80': 0.80}
+
+TRANSPARENT = 'rgba(0, 0, 0, 0)'
+
+
+# The entries' figures
 
 
 def file_figures(entry) -> list[PlotlyFigure]:
     """The figures of a `TFSC_General_OutdoorFile`."""
     from nomad_tfsc_general.schema_packages.outdoor_package import series_of
 
-    zone = _zone(entry.location_code)
+    zone = entry.time_zone or zone_of(entry.location_code)
     figures = []
     environment = series_of(entry.environment)
     if environment is not None:
-        figures.append(('Environment', _figure([('', environment)], ENVIRONMENT_ROWS, zone)))
+        figures.append(('Environment', stacked_figure([('', environment)], ENVIRONMENT_ROWS, zone)))
     devices = entry.devices or []
     tracking = [(d.sample_id, series_of(d.tracking)) for d in devices]
     tracking = [(name, s) for name, s in tracking if s is not None]
     if tracking:
-        figures.append(('Devices', _figure(tracking, TRACKING_ROWS, zone)))
-    jv = _by_direction([(d.sample_id, _in_light(series_of(d.jv_parameters))) for d in devices])
+        figures.append(('Devices', stacked_figure(tracking, TRACKING_ROWS, zone)))
+    jv = by_direction([(d.sample_id, in_light(series_of(d.jv_parameters))) for d in devices])
     if jv:
-        figures.append(('J–V parameters', _figure(jv, JV_ROWS, zone, markers=True)))
+        figures.append(('J–V parameters', stacked_figure(jv, JV_ROWS, zone, markers=True)))
     return _plotly(figures)
-
-
-def _in_light(series):
-    """`series` with its efficiency left out in low light, for plotting."""
-    from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import mask_low_light
-
-    if series is not None and {'efficiency', 'irradiance'} <= set(series.channels):
-        mask_low_light(series, series.channels['irradiance'], EFFICIENCY_IRRADIANCE_THRESHOLD)
-    return series
 
 
 def test_figures(test) -> list[PlotlyFigure]:
     """The figures of a `TFSC_General_OutdoorStabilityTest`: the device under the
-    weather, then its J–V parameters."""
+    weather, the daily values and degradation, then its J–V parameters."""
     from nomad_tfsc_general.schema_packages.outdoor_package import series_of
 
-    zone = _zone(test.location_code)
+    zone = test.time_zone or zone_of(test.location_code)
     device = test.device
     environment = series_of(test.environment)
     tracking = series_of(device.tracking) if device else None
-    jv = _by_direction([(test.sample_id, series_of(device.jv_parameters) if device else None)])
+    jv = by_direction([(test.sample_id, series_of(device.jv_parameters) if device else None)])
+    daily = series_of(test.daily)
     figures = []
-    # the environment first: its irradiance is the one drawn where both have one
+    traces = test_traces(test.sample_id, environment, tracking, jv)
+    if traces:
+        figures.append(('Outdoor test', stacked_figure(traces, TEST_ROWS, zone)))
+    if daily is not None:
+        figures.append(('Daily', stacked_figure([('', daily)], DAILY_ROWS, zone, markers=True, lines=True)))
+        figures.append(('Degradation', degradation_figure([(test.sample_id, daily, test.datetime)])))
+    if jv:
+        figures.append(('J–V parameters', stacked_figure(jv, JV_ROWS, zone, markers=True)))
+    return _plotly(figures)
+
+
+# Building blocks, also used by the dashboard
+
+
+def test_traces(sample_id: str, environment, tracking, jv: list) -> list:
+    """The named series of a test for `TEST_ROWS`: the environment first (its
+    irradiance is the one drawn), then the tracking, then the J–V scans by direction."""
     traces = [('', s) for s in (environment,) if s is not None]
-    traces += [(f'{test.sample_id} tracking', s) for s in (tracking,) if s is not None]
+    traces += [(f'{sample_id} tracking', s) for s in (tracking,) if s is not None]
     for name, series in jv:
         shown = series
         if environment is not None:  # its irradiance is drawn once, from the environment
             channels = {k: v for k, v in series.channels.items() if k != 'irradiance'}
             shown = replace(series, channels=channels)
-        traces.append((name.replace(test.sample_id, f'{test.sample_id} J–V', 1), shown))
-    rows = [
-        ('Irradiance (W/m²)', ['irradiance', 'global_horizontal_irradiance']),
-        ('Temperature (°C)', ['ambient_temperature', 'module_temperature']),
-        ('Power density (mW/cm²)', ['power_density']),
-        ('Efficiency (%)', ['efficiency']),
-        ('P<sub>MPP</sub> (mW)', ['maximum_power']),
-    ]
-    if traces:
-        figures.append(('Outdoor test', _figure(traces, rows, zone)))
-    if jv:
-        figures.append(('J–V parameters', _figure(jv, JV_ROWS, zone, markers=True)))
-    return _plotly(figures)
+        traces.append((name.replace(sample_id, f'{sample_id} J–V', 1), shown))
+    return traces
 
 
-def _zone(code: str | None) -> str:
-    """The time zone of the site whose location module is `code`."""
+def in_light(series, threshold: float = EFFICIENCY_IRRADIANCE_THRESHOLD):
+    """`series` with its efficiency left out in low light, for plotting."""
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import mask_low_light
+
+    if series is not None and {'efficiency', 'irradiance'} <= set(series.channels):
+        mask_low_light(series, series.channels['irradiance'], threshold)
+    return series
+
+
+def zone_of(code: str | None) -> str:
+    """The default time zone of the site whose location module is `code`; entries carry
+    their site entry's zone as `time_zone`, which wins."""
     from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
 
     module = location(code)
     return str(module.TIME_ZONE) if module is not None else 'UTC'
 
 
-def _by_direction(named: list) -> list:
+def by_direction(named: list) -> list:
     """The J–V series split by scan direction, named `<sample> <direction>`."""
     from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import TimeSeries
 
@@ -158,10 +198,26 @@ def _by_direction(named: list) -> list:
     return split
 
 
-def _figure(named: list[tuple[str, 'TimeSeries']], rows, zone: str, markers=False) -> dict:
-    """Stacked rows with a shared time axis: the rows of `rows` that any series has
-    data for; one trace per series and channel."""
+def local_times(series: 'TimeSeries', zone: str, index=None) -> list[str]:
+    """The times of `series` as local times of `zone`, as Plotly reads them."""
     import pandas as pd
+
+    times = series.absolute_times()
+    if index is not None:
+        times = times[index]
+    return pd.to_datetime(times).tz_localize('UTC').tz_convert(zone).strftime('%Y-%m-%d %H:%M:%S').tolist()
+
+
+def stacked_figure(
+    named: list[tuple[str, 'TimeSeries']],
+    rows,
+    zone: str,
+    markers: bool = False,
+    lines: bool = False,
+) -> dict:
+    """Stacked rows with a shared time axis: the rows of `rows` that any series has
+    data for; one trace per series and channel. Lines break at gaps longer than
+    `LINE_GAP`; `markers` draws points, with `lines` also lines."""
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
@@ -170,38 +226,30 @@ def _figure(named: list[tuple[str, 'TimeSeries']], rows, zone: str, markers=Fals
         for title, channels in rows
         if any(_has(series, c) for _, series in named for c in channels)
     ]
-    figure = make_subplots(
-        rows=len(shown),
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.04,
-        subplot_titles=None,
-    )
+    if not shown:
+        return _empty_figure()
+    figure = make_subplots(rows=len(shown), cols=1, shared_xaxes=True, vertical_spacing=0.04)
+    mode = 'lines+markers' if markers and lines else ('markers' if markers else 'lines')
     for row, (title, channels) in enumerate(shown, start=1):
         for name, series in named:
             index = _thinned(len(series.time))
-            times = (
-                pd.to_datetime(series.absolute_times()[index])
-                .tz_localize('UTC')
-                .tz_convert(zone)
-                .strftime('%Y-%m-%d %H:%M:%S')
-                .tolist()
-            )
+            times = local_times(series, zone, index)
             for channel in channels:
                 if not _has(series, channel):
                     continue
                 label = ' '.join(filter(None, [name, NAMES.get(channel) if len(channels) > 1 else None]))
-                values = series.channels[channel][index]
+                x, y = _broken(times, series.time[index], series.channels[channel][index], mode)
                 figure.add_trace(
                     go.Scatter(
-                        x=times,
-                        y=[None if np.isnan(v) else float(v) for v in values],
+                        x=x,
+                        y=y,
                         name=label or title,
                         legendgroup=label,
-                        showlegend=row == _first_row(shown, name, series, channel),
-                        mode='markers' if markers else 'lines',
+                        showlegend=row == _first_row(shown, series, channel),
+                        mode=mode,
                         line=dict(width=1.5),
                         marker=dict(size=6),
+                        connectgaps=False,
                     ),
                     row=row,
                     col=1,
@@ -217,18 +265,138 @@ def _figure(named: list[tuple[str, 'TimeSeries']], rows, zone: str, markers=Fals
         tickangle=0,
     )
     figure.update_xaxes(title_text=f'Time ({zone})', row=len(shown), col=1)
+    _layout(figure, height=ROW_HEIGHT * len(shown) + FRAME_HEIGHT)
+    return figure.to_plotly_json()
+
+
+def degradation_figure(named: list[tuple[str, 'TimeSeries', object]]) -> dict:
+    """Normalized efficiency of several tests over days outdoors, with the T95 and T80
+    levels. `named` holds `(name, daily series, test start)`; days count from the
+    test start, so tests that started at different dates line up."""
+    import plotly.graph_objects as go
+
+    figure = go.Figure()
+    drawn = False
+    for name, daily, start in named:
+        if daily is None or not _has(daily, 'normalized_efficiency'):
+            continue
+        midnights = daily.absolute_times().astype('datetime64[s]').astype(np.int64)
+        origin = start.timestamp() if start is not None else float(midnights[0])
+        days = (midnights + 12 * 3600 - origin) / 86400  # each day at its noon
+        values = daily.channels['normalized_efficiency']
+        keep = np.isfinite(values)
+        figure.add_trace(
+            go.Scatter(
+                x=days[keep].tolist(),
+                y=values[keep].tolist(),
+                name=name,
+                mode='lines+markers',
+                line=dict(width=1.5),
+                marker=dict(size=6),
+            )
+        )
+        drawn = True
+    if not drawn:
+        return _empty_figure('No normalized efficiency yet')
+    for label, level in LIFETIME_LEVELS.items():
+        figure.add_hline(
+            y=level,
+            line=dict(dash='dash', width=1, color='gray'),
+            annotation_text=label,
+            annotation_position='bottom right',
+        )
+    figure.update_xaxes(title_text='Days outdoors', fixedrange=False)
+    figure.update_yaxes(title_text='Normalized efficiency', fixedrange=False)
+    _layout(figure, height=420)
+    return figure.to_plotly_json()
+
+
+def correlation_figure(named: list[tuple[str, 'TimeSeries']], against: str, title: str) -> dict:
+    """Efficiency against the channel `against` (e.g. irradiance), one trace per
+    series, coloured by the days since the first point shown."""
+    import plotly.graph_objects as go
+
+    figure = go.Figure()
+    pairs = [(n, s) for n, s in named if s is not None and _has(s, 'efficiency') and _has(s, against)]
+    if not pairs:
+        return _empty_figure(f'No efficiency with {title.lower()}')
+    origin = min(float(s.absolute_times()[0].astype('datetime64[s]').astype(np.int64)) for _, s in pairs)
+    symbols = ['circle', 'square', 'diamond', 'triangle-up', 'cross', 'x', 'star', 'hexagon']
+    for number, (name, series) in enumerate(pairs):
+        index = _thinned(len(series.time))
+        x = series.channels[against][index]
+        y = series.channels['efficiency'][index]
+        seconds = series.absolute_times()[index].astype('datetime64[s]').astype(np.int64)
+        keep = np.isfinite(x) & np.isfinite(y)
+        figure.add_trace(
+            go.Scatter(
+                x=x[keep].tolist(),
+                y=y[keep].tolist(),
+                name=name,
+                mode='markers',
+                marker=dict(
+                    size=6,
+                    symbol=symbols[number % len(symbols)],
+                    color=((seconds[keep] - origin) / 86400).tolist(),
+                    colorscale='Viridis',
+                    showscale=number == 0,
+                    colorbar=dict(title='Days'),
+                ),
+            )
+        )
+    figure.update_xaxes(title_text=title, fixedrange=False)
+    figure.update_yaxes(title_text='Efficiency (%)', fixedrange=False)
+    _layout(figure, height=420)
+    return figure.to_plotly_json()
+
+
+# Helpers
+
+
+def _layout(figure, height: int) -> None:
     figure.update_layout(
-        height=ROW_HEIGHT * len(shown) + FRAME_HEIGHT,
+        height=height,
         hovermode='closest',
         showlegend=True,
         legend=dict(orientation='h', x=0, xanchor='left', y=1.02, yanchor='bottom'),
         margin=dict(t=60, b=60),
+        paper_bgcolor=TRANSPARENT,
+        plot_bgcolor=TRANSPARENT,
     )
+
+
+def _empty_figure(text: str = 'No data') -> dict:
+    import plotly.graph_objects as go
+
+    figure = go.Figure()
+    figure.add_annotation(text=text, showarrow=False, x=0.5, y=0.5, xref='paper', yref='paper')
+    figure.update_xaxes(visible=False)
+    figure.update_yaxes(visible=False)
+    _layout(figure, height=200)
     return figure.to_plotly_json()
 
 
-def _first_row(shown, name, series, channel) -> int:
-    """The row where the trace of `name`'s `channel` first appears: only that one
+def _broken(times: list[str], seconds: np.ndarray, values: np.ndarray, mode: str):
+    """`x, y` for Plotly, with a `None` point in each gap longer than `LINE_GAP` so
+    that lines do not run across nights or outages."""
+    y = [None if not np.isfinite(v) else float(v) for v in values]
+    if mode == 'markers' or len(seconds) < 2:
+        return times, y
+    gaps = set(np.nonzero(np.diff(seconds) > LINE_GAP)[0].tolist())
+    if not gaps:
+        return times, y
+    x_out, y_out = [], []
+    for i, (t, v) in enumerate(zip(times, y)):
+        x_out.append(t)
+        y_out.append(v)
+        if i in gaps:
+            x_out.append(t)
+            y_out.append(None)
+    return x_out, y_out
+
+
+def _first_row(shown, series, channel) -> int:
+    """The row where the trace of a series' `channel` first appears: only that one
     shows in the legend."""
     for row, (_, channels) in enumerate(shown, start=1):
         if channel in channels and _has(series, channel):

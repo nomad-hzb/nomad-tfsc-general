@@ -42,13 +42,14 @@ def recognize(path: str, head: str | None) -> tuple[ModuleType, str] | None:
     return None
 
 
-def read(path: str, content: bytes) -> OutdoorFileData | None:
-    """Everything in the file at `path` with `content`, checked; `None` if no location
-    recognizes it. Raises where the location's reader or the check fails."""
+def read(path: str, content: bytes, zone=None) -> OutdoorFileData | None:
+    """Everything in the file at `path` with `content`, checked, with local times read in
+    `zone` (default: the location module's `TIME_ZONE`); `None` if no location recognizes
+    it. Raises where the location's reader or the check fails."""
     found = recognize(path, content[:12000].decode('utf-8', errors='replace'))
     if found is None:
         return None
     module, kind = found
-    data = module.read(kind, content, path)
+    data = module.read(kind, content, path, zone)
     check(data)
     return data

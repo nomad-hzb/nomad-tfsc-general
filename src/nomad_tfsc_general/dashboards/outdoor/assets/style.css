@@ -1,0 +1,80 @@
+/* The GUI's MUI variables where theme.js found them, else light fallbacks. */
+:root {
+  --bg: var(--mui-palette-background-default, #ffffff);
+  --paper: var(--mui-palette-background-paper, #ffffff);
+  --text: var(--mui-palette-text-primary, #1a1a1a);
+  --muted: var(--mui-palette-text-secondary, #5f6368);
+  --primary: var(--mui-palette-primary-main, #2a4cdf);
+  --line: var(--mui-palette-divider, #d0d4da);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mui-color-scheme='light']) {
+    --bg: var(--mui-palette-background-default, #121212);
+    --paper: var(--mui-palette-background-paper, #1e1e1e);
+    --text: var(--mui-palette-text-primary, #ececec);
+    --muted: var(--mui-palette-text-secondary, #a8adb4);
+    --line: var(--mui-palette-divider, #3a3f45);
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+a { color: var(--primary); }
+
+.page { padding: 12px 16px 24px; }
+
+.header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.header h2 { margin: 4px 0 8px; font-weight: 500; }
+.status, .note { color: var(--muted); font-size: 0.9em; }
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  margin-bottom: 12px;
+}
+.control { display: flex; flex-direction: column; min-width: 180px; }
+.control label { font-size: 0.8em; color: var(--muted); margin-bottom: 2px; }
+.control input { padding: 6px; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--paper); color: var(--text); }
+
+.refresh {
+  padding: 7px 14px;
+  border: 1px solid var(--primary);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--primary);
+  cursor: pointer;
+}
+
+.content { margin-top: 12px; }
+
+/* Plotly text follows the page's text colour in light and dark mode. */
+.js-plotly-plot .plotly text { fill: var(--text) !important; }
+.js-plotly-plot .plotly .gridlayer path { stroke: var(--line) !important; }
+
+/* Dash components on dark pages. */
+.Select-control, .Select-menu-outer, .dash-dropdown, .DateInput_input,
+.dash-spreadsheet-container .dash-spreadsheet-inner td,
+.dash-spreadsheet-container .dash-spreadsheet-inner th {
+  background-color: var(--paper) !important;
+  color: var(--text) !important;
+}
+
+.filters { margin: 4px 0 10px; }
+.filters summary { cursor: pointer; color: var(--muted); font-size: 0.9em; }
+.filter-rows { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.filter { display: flex; align-items: center; gap: 6px; }
+.filter-quantity { width: 300px; }
+.bound { width: 90px; padding: 6px; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--paper); color: var(--text); }
+.remove, .add { border: 1px solid var(--line); border-radius: 4px; background: transparent;
+  color: var(--text); cursor: pointer; padding: 5px 10px; }
+.add { color: var(--primary); border-color: var(--primary); }
