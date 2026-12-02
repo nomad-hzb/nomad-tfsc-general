@@ -24,11 +24,12 @@ File names (user, 2026-12-02), and the sample taken from them, in this order:
    It names the sample entry where the logger's name is older than the lab's naming,
    e.g. `PERS_VTT_250_J_1_C-1.Ch04_Jun26_Mar25-Rp-54H_outdoor_Lifetime_…` ->
    `PERS_VTT_250_J_1_C-1`.
-2. `<channel>_<…>_<Mon><YY>-<sample>_outdoor_Lifetime_<YYYYMMDD>_<HHMMSS>.txt`: what
-   follows the first `<Mon><YY>-` after the channel, up to `_outdoor_Lifetime` (it may
-   contain `-`), e.g. `Ch04_Jun26_Mar25-Rp-54H_outdoor_Lifetime_20260813_132504.txt` ->
-   `Rp-54H`.
-3. Else the part before `_outdoor`.
+2. `<channel>_<…>_<Mon><YY>-<sample>[_<word>]_Lifetime_<YYYYMMDD>_<HHMMSS>.txt`: what
+   follows the first `<Mon><YY>-` after the channel, up to the word before `_Lifetime`
+   (`outdoor`, `test3`, …, or none); the sample may contain `-` and `_`, e.g.
+   `Ch04_Jun26_Mar25-Rp-54H_outdoor_Lifetime_20260813_132504.txt` -> `Rp-54H`,
+   `Ch04_Jun26_Mar25-Rp-54H_test3_Lifetime_20260629_153016.txt` -> `Rp-54H`.
+3. Else the part before `_outdoor` or `_Lifetime`.
 
 The single J–V sweeps of this site (`*.jv.txt` with a `Voltage (V)` table) are read
 by `get_jv_data_location_2_outdoor` in `jv_parser.py` and stay with
@@ -124,8 +125,9 @@ def read(kind: str, content: bytes, path: str, zone=None) -> OutdoorFileData:
 
 
 #: `Ch04_Jun26_Mar25-PE-33G_outdoor_Lifetime_20260813_132504`: the sample after the
-#: channel, one more part and `<Mon><YY>-`, up to `_outdoor_Lifetime`.
-FILE_NAME = re.compile(r'^Ch\d+_[^_]+_[A-Za-z]{3}\d{2}-(?P<sample>.+?)_outdoor_Lifetime_\d{8}_\d{6}$')
+#: channel, one more part and `<Mon><YY>-`, up to the one word (any, or none) before
+#: `_Lifetime`.
+FILE_NAME = re.compile(r'^Ch\d+_[^_]+_[A-Za-z]{3}\d{2}-(?P<sample>.+?)(?:_[^_]+)?_Lifetime_\d{8}_\d{6}$')
 
 
 def sample_id(path: str) -> str:
@@ -137,7 +139,10 @@ def sample_id(path: str) -> str:
     match = FILE_NAME.search(stem)
     if match:
         return match.group('sample')
-    return stem.split('_outdoor')[0]
+    for marker in ('_outdoor', '_Lifetime'):
+        if marker in stem:
+            return stem.split(marker)[0]
+    return stem
 
 
 def _channels(table, columns: dict) -> dict:
