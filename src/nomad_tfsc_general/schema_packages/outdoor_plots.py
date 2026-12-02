@@ -133,6 +133,9 @@ def test_figures(test) -> list[PlotlyFigure]:
         figures.append(('Degradation', degradation_figure([(test.sample_id, daily, test.datetime)])))
     if jv:
         figures.append(('J–V parameters', stacked_figure(jv, JV_ROWS, zone, markers=True)))
+        jv_series = series_of(device.jv_parameters)
+        panel = light_panel_figure([(test.sample_id, jv_series, environment, zone)])
+        figures.append(('J–V vs solar intensity', panel))
     return _plotly(figures)
 
 
@@ -355,6 +358,108 @@ def correlation_figure(named: list[tuple[str, 'TimeSeries']], against: str, titl
     figure.update_xaxes(title_text=title, fixedrange=False)
     figure.update_yaxes(title_text='Efficiency (%)', fixedrange=False)
     _layout(figure, height=420)
+    return figure.to_plotly_json()
+
+
+#: The panel of J–V parameters against the solar intensity: (channel, title, factor to
+#: the shown unit).
+LIGHT_PANEL = [
+    ('open_circuit_voltage', 'V<sub>oc</sub> (V)', 1.0),
+    ('maximum_power', 'P<sub>MPP</sub> (mW)', 1.0),
+    ('short_circuit_current', 'I<sub>sc</sub> (mA)', 1000.0),
+    ('fill_factor', 'FF (%)', 1.0),
+]
+
+
+def light_panel_figure(named: list[tuple]) -> dict:
+    """Voc, Pmpp, Isc and FF of the J–V scans against the solar intensity (mW/cm²), in
+    2 × 2 plots, each point coloured by the outdoor (air) temperature at its time, on one
+    colour scale. `named` holds `(name, J–V series, environment, zone)`; the intensity
+    is the scan's own, else the site's interpolated, and only points in light (> 0) are
+    drawn. Hovering shows the local time of the scan."""
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import (
+        interpolate,
+        irradiance_at,
+    )
+
+    points = []
+    for name, series, environment, zone in named:
+        if series is None or not any(_has(series, c) for c, _, _ in LIGHT_PANEL):
+            continue
+        irradiance = irradiance_at(series, environment)
+        if irradiance is None:
+            continue
+        temperature = None
+        if environment is not None and _has(environment, 'ambient_temperature'):
+            temperature = interpolate(environment, 'ambient_temperature', series)
+        index = _thinned(len(series.time))
+        intensity = np.asarray(irradiance, dtype=np.float64)[index] / 10  # W/m² -> mW/cm²
+        light = np.isfinite(intensity) & (intensity > 0)
+        points.append((name, series, index, intensity, temperature, light, zone))
+    if not points:
+        return _empty_figure('No J–V scans with a solar intensity')
+
+    temperatures = np.concatenate(
+        [t[index][light] for _, _, index, _, t, light, _ in points if t is not None] or [np.array([])]
+    )
+    temperatures = temperatures[np.isfinite(temperatures)]
+    figure = make_subplots(
+        rows=2,
+        cols=2,
+        subplot_titles=[title for _, title, _ in LIGHT_PANEL],
+        horizontal_spacing=0.1,
+        vertical_spacing=0.14,
+    )
+    symbols = ['circle', 'square', 'diamond', 'triangle-up', 'cross', 'x', 'star', 'hexagon']
+    for number, (name, series, index, intensity, temperature, light, zone) in enumerate(points):
+        times = np.array(local_times(series, zone, index))
+        colour = temperature[index] if temperature is not None else np.full(len(index), np.nan)
+        for place, (channel, title, factor) in enumerate(LIGHT_PANEL):
+            if not _has(series, channel):
+                continue
+            values = np.asarray(series.channels[channel], dtype=np.float64)[index] * factor
+            keep = light & np.isfinite(values)
+            figure.add_trace(
+                go.Scatter(
+                    x=intensity[keep].tolist(),
+                    y=values[keep].tolist(),
+                    customdata=np.stack(
+                        [times[keep], np.round(colour[keep], 1).astype(object)], axis=-1
+                    ).tolist(),
+                    name=name or 'J–V scans',
+                    legendgroup=name,
+                    showlegend=place == 0,
+                    mode='markers',
+                    marker=dict(
+                        size=7,
+                        symbol=symbols[number % len(symbols)],
+                        color=[None if not np.isfinite(c) else float(c) for c in colour[keep]],
+                        coloraxis='coloraxis',
+                        line=dict(width=0.5, color='gray'),
+                    ),
+                    hovertemplate=(
+                        f'<b>{name}</b><br>%{{customdata[0]}}<br>'
+                        f'intensity %{{x:.2f}} mW/cm²<br>{title} %{{y:.4g}}<br>'
+                        'outdoor %{customdata[1]} °C<extra></extra>'
+                    ),
+                ),
+                row=place // 2 + 1,
+                col=place % 2 + 1,
+            )
+    figure.update_xaxes(title_text='Solar intensity (mW/cm²)', fixedrange=False)
+    figure.update_yaxes(fixedrange=False)
+    _layout(figure, height=720)
+    figure.update_layout(
+        coloraxis=dict(
+            colorscale='RdYlBu_r',
+            cmin=float(temperatures.min()) if len(temperatures) else None,
+            cmax=float(temperatures.max()) if len(temperatures) else None,
+            colorbar=dict(title='Outdoor<br>temperature (°C)', len=0.9),
+        )
+    )
     return figure.to_plotly_json()
 
 

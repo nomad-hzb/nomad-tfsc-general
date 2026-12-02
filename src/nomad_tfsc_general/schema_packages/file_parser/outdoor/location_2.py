@@ -57,9 +57,9 @@ LOCATION = 'LOCATION_2'
 # TODO: name, coordinates, tilt and azimuth of the site.
 SITE = {'name': 'Location 2'}
 
-# The default of the site entry's time zone, which wins; the daylight in the data fits
-# central Europe in October. TODO: confirm.
-TIME_ZONE = ZoneInfo('Europe/Berlin')
+# The default of the site entry's time zone, which wins: the site is in Oulu, Finland
+# (user, 2026-12-02).
+TIME_ZONE = ZoneInfo('Europe/Helsinki')
 
 # The default of the site entry's standard (a dropdown there); ISOS-O-3 (user, 2026-12-02).
 DEFAULT_STANDARD = 'ISOS-O-3'

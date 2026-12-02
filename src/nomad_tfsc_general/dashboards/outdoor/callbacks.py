@@ -291,8 +291,20 @@ def _daily(tests, period, set_ranges):
 
 def _correlations(tests, period, set_ranges):
     from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import TimeSeries
-    from nomad_tfsc_general.schema_packages.outdoor_plots import correlation_figure
+    from nomad_tfsc_general.schema_packages.outdoor_plots import (
+        correlation_figure,
+        light_panel_figure,
+    )
 
+    panel = [
+        (
+            test.label,
+            filters.apply(_clip(test.jv_parameters, period, _zone_of(test)), test.environment, set_ranges),
+            test.environment,
+            _zone_of(test),
+        )
+        for test in tests
+    ]
     named = []
     for test in tests:
         series = test.tracking if _has(test.tracking, 'efficiency') else test.jv_parameters
@@ -309,6 +321,7 @@ def _correlations(tests, period, set_ranges):
         named.append((test.label, TimeSeries(start=series.start, time=series.time, channels=channels)))
     return html.Div(
         [
+            _graph(light_panel_figure(panel)),
             _graph(correlation_figure(named, 'irradiance', 'Irradiance (W/m²)')),
             _graph(correlation_figure(named, 'temperature', 'Module or air temperature (°C)')),
         ]
