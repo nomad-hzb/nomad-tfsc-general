@@ -50,21 +50,25 @@ def register(app) -> None:
         if user_id is None:
             return [], 'Log in to NOMAD to see your outdoor tests.', []
         try:
-            rows = [_row(ref) for ref in data.visible_tests(user_id)]
+            rows = _rows(user_id)
         except Exception:
             logger.exception('could not list the outdoor tests')
             return [], 'The outdoor tests could not be loaded.', []
         sites = sorted({(r['location_code'], r['site']) for r in rows if r['location_code']})
         options = [{'label': name or code, 'value': code} for code, name in sites]
-        return rows, f'{len(rows)} outdoor tests', options
+        # Only the entry IDs go to the browser, which sends its inputs back with every
+        # callback: firewalls in front of an Oasis may refuse requests that carry the
+        # rows' links (seen as 403 "Access denied", 2026-12-03).
+        return [r['entry_id'] for r in rows], f'{len(rows)} outdoor tests', options
 
     @app.callback(
         Output('samples', 'options'),
         Input('sites', 'value'),
         Input('tests', 'data'),
     )
-    def sample_options(sites, rows):
-        rows = _in_sites(rows or [], sites)
+    def sample_options(sites, _entry_ids):
+        user_id = data.current_user_id()
+        rows = _in_sites(_rows(user_id), sites) if user_id else []
         return [{'label': f'{r["sample"]} · {r["site"]}', 'value': r['entry_id']} for r in rows]
 
     @app.callback(
@@ -118,15 +122,15 @@ def register(app) -> None:
         Input({'type': 'filter-quantity', 'index': ALL}, 'value'),
         Input({'type': 'filter-min', 'index': ALL}, 'value'),
         Input({'type': 'filter-max', 'index': ALL}, 'value'),
-        State('tests', 'data'),
+        Input('tests', 'data'),
     )
-    def render(tab, samples, sites, start, end, quantities, lows, highs, rows):  # noqa: PLR0913, PLR0917  (Dash: one argument per input)
+    def render(tab, samples, sites, start, end, quantities, lows, highs, _entry_ids):  # noqa: PLR0913, PLR0917  (Dash: one argument per input)
         user_id = data.current_user_id()
         if user_id is None:
             return html.P('Log in to NOMAD to see your outdoor tests.')
         try:
             if tab == 'overview':
-                return _overview(_in_sites(rows or [], sites))
+                return _overview(_in_sites(_rows(user_id), sites))
             tests = _selected(user_id, samples or [])
             if not tests:
                 return html.P('Choose one or more samples above.')
@@ -143,6 +147,12 @@ def register(app) -> None:
 
 
 # Overview
+
+
+def _rows(user_id: str) -> list[dict]:
+    """The overview rows of the tests the user may see; built on the server for every
+    callback (the summaries are cached), never sent back by the browser."""
+    return [_row(ref) for ref in data.visible_tests(user_id)]
 
 
 def _row(ref: data.TestRef) -> dict:
