@@ -130,7 +130,6 @@ tfsc_general_experiment_experiment_parser_entry_point = "nomad_tfsc_general.pars
 tfsc_general_package_entry_point = "nomad_tfsc_general.schema_packages:tfsc_general_package"
 tfsc_outdoor_parser_entry_point = "nomad_tfsc_general.parsers:tfsc_outdoor_parser"
 tfsc_outdoor_package_entry_point = "nomad_tfsc_general.schema_packages:tfsc_outdoor_package"
-tfsc_outdoor_sites_entry_point = "nomad_tfsc_general.example_uploads:tfsc_outdoor_sites"
 tfsc_outdoor_dashboard_entry_point = "nomad_tfsc_general.dashboards:tfsc_outdoor_dashboard"
 tfsc_voila_documentation_app_entry_point = "nomad_tfsc_general.apps:tfsc_voila_documentation_app"
 

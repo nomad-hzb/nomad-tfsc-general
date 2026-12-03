@@ -91,9 +91,10 @@ def gui_base() -> str:
         return config.gui_url('v2')
 
 
-def entry_url(entry_id: str) -> str:
-    """The page of an entry in the new GUI."""
-    return f'{gui_base().rstrip("/")}/entries/{entry_id}'
+def entry_url(upload_id: str, entry_id: str) -> str:
+    """The page of an entry in the new GUI (nomad-gui 2.0.1 routes an entry below its
+    upload, which it calls a project: `/projects/<upload>/entries/<entry>`)."""
+    return f'{gui_base().rstrip("/")}/projects/{upload_id}/entries/{entry_id}'
 
 
 def visible_tests(user_id: str) -> list[TestRef]:

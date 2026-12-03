@@ -171,7 +171,9 @@ def zone_of(code: str | None) -> str:
     from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
 
     module = location(code)
-    return str(module.TIME_ZONE) if module is not None else 'UTC'
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor import default_zone
+
+    return str(default_zone(module))
 
 
 def by_direction(named: list) -> list:

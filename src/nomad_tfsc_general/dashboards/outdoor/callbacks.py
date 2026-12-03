@@ -160,7 +160,7 @@ def _row(ref: data.TestRef) -> dict:
         'entry_id': ref.entry_id,
         'upload_id': ref.upload_id,
         'location_code': summary.get('location_code'),
-        'link': f'[open]({data.entry_url(ref.entry_id)})',
+        'link': f'[open]({data.entry_url(ref.upload_id, ref.entry_id)})',
     }
     for column, (_, key, factor) in OVERVIEW_COLUMNS.items():
         value = summary.get(key)
@@ -187,7 +187,8 @@ def _overview(rows: list[dict]):
         sort_action='native',
         filter_action='native',
         page_size=25,
-        markdown_options={'link_target': '_top'},
+        # in a new tab; embedded, assets/links.js opens it in the surrounding GUI instead
+        markdown_options={'link_target': '_blank'},
         style_table={'overflowX': 'auto'},
         style_cell={'textAlign': 'left', 'padding': '4px 8px'},
         style_header={'fontWeight': 'bold'},
@@ -391,7 +392,9 @@ def _analysis_of(test: data.TestData, set_ranges: list):
         stored = {'T95': test.summary.get('t95'), 'T80': test.summary.get('t80')}
         return test.daily, {name: value for name, value in stored.items() if value is not None}
     module = location(test.location_code)
-    zone = valid_zone(test.summary.get('time_zone')) or (module.TIME_ZONE if module else 'UTC')
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor import default_zone
+
+    zone = valid_zone(test.summary.get('time_zone')) or default_zone(module)
     kept = CombinedTest(
         sample_id=test.sample_id,
         environment=test.environment,

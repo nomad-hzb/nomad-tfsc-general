@@ -30,7 +30,11 @@ from nomad.datamodel.metainfo.plot import PlotSection
 from nomad.metainfo import Datetime, MEnum, Quantity, SchemaPackage, Section, SubSection
 from nomad_pv_stability_standards.schema_packages.standard import AppliedStandard
 
-from nomad_tfsc_general.schema_packages.file_parser.outdoor import LOCATIONS
+from nomad_tfsc_general.schema_packages.file_parser.outdoor import (
+    LOCATIONS,
+    default_zone,
+    site_defaults_of,
+)
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.analysis import DAILY_CHANNELS
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import EFFICIENCY_IRRADIANCE_THRESHOLD
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
@@ -186,8 +190,9 @@ class TFSC_General_OutdoorSite(EntryData):
     )
 
     def normalize(self, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
-        """Fills empty fields from the location module, checks the time zone and makes
-        the site findable by its code (as a lab ID)."""
+        """Fills empty fields from the location module where it has defaults (only
+        made-up sites do), checks the time zone and makes the site findable by its code
+        (as a lab ID)."""
         from nomad.datamodel.results import ELN, Results
 
         from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
@@ -200,12 +205,16 @@ class TFSC_General_OutdoorSite(EntryData):
             quantity = self.m_def.all_quantities[key]
             if self.m_get(quantity) is None:
                 self.m_set(quantity, value)
-        self.time_zone = self.time_zone.strip()
-        if valid_zone(self.time_zone) is None:
+        self.time_zone = self.time_zone.strip() if self.time_zone else None
+        if self.time_zone is None:
+            logger.warning(
+                "no time zone; enter the site's (e.g. Europe/Helsinki): its files are read as UTC",
+            )
+        elif valid_zone(self.time_zone) is None:
             logger.error(
-                "unknown time zone; the site's files are read in the location module's default",
+                "unknown time zone; the site's files are read in the default",
                 time_zone=self.time_zone,
-                default=str(module.TIME_ZONE),
+                default=str(default_zone(module)),
             )
         if archive.metadata is not None:
             archive.metadata.entry_name = self.name or module.LOCATION
@@ -385,9 +394,11 @@ def series_of(section) -> 'TimeSeries | None':
 
 
 def site_defaults(module) -> dict:
-    """The defaults of a site entry from its location module."""
-    defaults = dict(module.SITE)
-    defaults['time_zone'] = str(module.TIME_ZONE)
+    """The defaults of a site entry from its location module; none for real sites,
+    whose information is entered in the site entry."""
+    defaults = site_defaults_of(module)
+    if getattr(module, 'TIME_ZONE', None):
+        defaults['time_zone'] = str(module.TIME_ZONE)
     if getattr(module, 'DEFAULT_STANDARD', None):
         # `ISOS-O-2 (MPP)`: the protocol, and the choices in parentheses
         name, _, variant = module.DEFAULT_STANDARD.partition('(')
@@ -454,6 +465,14 @@ def site_reference(archive: 'EntryArchive', code: str, logger: 'BoundLogger') ->
     found = find_site(archive, code, logger)
     if found is not None or not isinstance(context, ServerContext):
         return found
+    if not site_defaults_of(module):
+        # A real site: its entry is made in the ELN, not here.
+        logger.warning(
+            'no site entry of this location: create a TFSC_General_OutdoorSite with this '
+            'location code in the ELN, then reprocess',
+            site=code,
+        )
+        return None
     try:
         site = TFSC_General_OutdoorSite(location_code=code, **site_defaults(module))
         context.upload_files.raw_create_directory(SITES_FOLDER)  # writing does not create it
@@ -481,12 +500,16 @@ def valid_zone(name: str | None):
 
 def site_zone(site, module, logger: 'BoundLogger | None' = None):
     """The time zone to read a site's files in: the site entry's, else the location
-    module's default (also where the entry's name is unknown, with a warning)."""
+    module's default, else UTC (with a warning where the entry gives none that is valid)."""
     name = site_value(site, 'time_zone')
     zone = valid_zone(name)
-    if name and zone is None and logger is not None:
-        logger.warning('unknown time zone in the site entry; the default is used', time_zone=name)
-    return zone or module.TIME_ZONE
+    if zone is None and logger is not None:
+        logger.warning(
+            'no valid time zone in the site entry; files are read in the default',
+            time_zone=name,
+            default=str(default_zone(module)),
+        )
+    return zone or default_zone(module)
 
 
 def site_value(site, name: str):
@@ -622,7 +645,7 @@ class TFSC_General_OutdoorFile(BaseMeasurement, PlotSection, EntryData):
 
         module = location(data.location)
         self.location_code = module.LOCATION
-        self.location = module.SITE.get('name')
+        self.location = site_defaults_of(module).get('name')
         self.file_kind = data.kind
         self.method = 'Outdoor monitoring'
         self.datetime, self.end_time = data.period()
@@ -773,7 +796,7 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         if self.site is None:
             self.site = site_reference(archive, module.LOCATION, logger)
         if not self.name:
-            site_name = site_value(self.site, 'name') or module.SITE.get('name', module.LOCATION)
+            site_name = site_value(self.site, 'name') or site_defaults_of(module).get('name', module.LOCATION)
             self.name = f'{self.sample_id} outdoors at {site_name}'
         if archive.metadata is not None:
             archive.metadata.entry_name = self.name
@@ -859,12 +882,14 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         from nomad_tfsc_general.schema_packages.file_parser.outdoor.analysis import analyse
 
         module = location(self.location_code)
-        result = analyse(test, valid_zone(self.time_zone) or module.TIME_ZONE, self.reference_efficiency)
+        result = analyse(test, valid_zone(self.time_zone) or default_zone(module), self.reference_efficiency)
         self.daily = series_section(OutdoorDaily, result.daily, logger)
         values = {k: v for k, v in result.summary.items() if v is not None}
         self.summary = OutdoorSummary(
             location_code=module.LOCATION,
-            site_name=site_value(self.site, 'name') or module.SITE.get('name'),
+            site_name=site_value(self.site, 'name')
+            or site_defaults_of(module).get('name')
+            or module.LOCATION,
             sample_id=self.sample_id,
             time_zone=self.time_zone,
             **values,

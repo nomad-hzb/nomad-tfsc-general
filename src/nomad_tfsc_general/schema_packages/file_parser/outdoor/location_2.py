@@ -53,16 +53,9 @@ from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
 
 LOCATION = 'LOCATION_2'
 
-# Defaults of the site entry; the details can also be entered there, in the ELN.
-# TODO: name, coordinates, tilt and azimuth of the site.
-SITE = {'name': 'Location 2'}
-
-# The default of the site entry's time zone, which wins: the site is in Oulu, Finland
-# (user, 2026-12-02).
-TIME_ZONE = ZoneInfo('Europe/Helsinki')
-
-# The default of the site entry's standard (a dropdown there); ISOS-O-3 (user, 2026-12-02).
-DEFAULT_STANDARD = 'ISOS-O-3'
+# No site information here (user, 2026-12-03): the site's name, coordinates, time zone
+# and ISOS standard live in its site entry (`TFSC_General_OutdoorSite`), created in the
+# ELN with the location code LOCATION_2. Without one, files are read as UTC.
 
 #: The start of the header line of a lifetime file.
 HEADER_START = 'Time\tH elapsed\t'
@@ -106,7 +99,7 @@ def recognize(path: str, head: str | None) -> str | None:
 
 
 def read(kind: str, content: bytes, path: str, zone=None) -> OutdoorFileData:
-    zone = zone or TIME_ZONE
+    zone = zone or ZoneInfo('UTC')  # the site entry's zone is passed in
     table = pd.read_csv(io.StringIO(decode(content)), sep='\t')
     table.columns = [column.strip() for column in table.columns]
     times = pd.to_datetime(table['Time'].astype(str).str.strip(), format='%Y%m%d_%H%M%S')

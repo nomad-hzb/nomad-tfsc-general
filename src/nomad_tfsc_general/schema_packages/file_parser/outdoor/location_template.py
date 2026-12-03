@@ -6,24 +6,22 @@ write `recognize` and `read` for its files, then add the module to `LOCATIONS` i
 
     python -m nomad_tfsc_general.schema_packages.file_parser.outdoor <files>
 
-A location module has no NOMAD imports. It provides:
+A location module has no NOMAD imports and no site information: a real site's name,
+coordinates, time zone and ISOS standard live in its site entry
+(`TFSC_General_OutdoorSite`), created in the ELN with the site's location code. A module
+provides:
 
 - `LOCATION`: short code of the site, also the name of its folder in an upload.
-- `SITE`: defaults of the site's entry (`TFSC_General_OutdoorSite`): `name`,
-  `latitude`, `longitude`, `altitude`, `tilt`, `azimuth`, all optional but `name`.
-  They fill a new site entry and its empty fields; the entry, editable in the ELN, wins.
-- `TIME_ZONE`: where the logger's clock runs, for times written without zone: the
-  default of the site entry's `time_zone`, which wins. `read` gets the site entry's
-  zone as `zone`.
-- `DEFAULT_STANDARD`: the ISOS outdoor protocol the site's tests follow (`ISOS-O-1`,
-  `ISOS-O-2` or `ISOS-O-3`), with its choices in parentheses where any, e.g.
-  `ISOS-O-2 (MPP)`, or `None`; the default of the site entry's `default_standard`
-  (a dropdown) and `default_variant`.
 - `recognize(path, head) -> kind | None`: the kind of file at `path` from its name
   and its first bytes `head` (text, `None` for a binary file); `None` if it is no
   file of this site. Must be fast and must never raise.
 - `read(kind, content, path, zone=None) -> OutdoorFileData`: everything in the file,
-  with values in the units of `common.py` and times in `zone` (default `TIME_ZONE`).
+  with values in the units of `common.py` and local times read in `zone`, the site
+  entry's time zone (UTC where there is none).
+
+Only this made-up site also has `SITE`, `TIME_ZONE` and `DEFAULT_STANDARD`: defaults of
+its site entry, so that the tests can run without one being created in the ELN. A real
+site's module leaves them out.
 
 The three kinds of this site show the usual combinations: one file for the weather
 station, one file per device, and one file for the weather and all devices together.

@@ -7,6 +7,7 @@ new sites. `LOCATIONS` lists the modules that are asked, in order.
 """
 
 from types import ModuleType
+from zoneinfo import ZoneInfo
 
 from nomad_tfsc_general.schema_packages.file_parser.outdoor import location_2, location_template
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
@@ -15,6 +16,21 @@ from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
 )
 
 LOCATIONS: tuple[ModuleType, ...] = (location_2, location_template)
+
+#: The time zone files are read in where neither the site entry nor the location module
+#: gives one.
+UTC = ZoneInfo('UTC')
+
+
+def default_zone(module: ModuleType | None):
+    """The location module's default time zone, or UTC. Real sites keep theirs in their
+    site entry (`TFSC_General_OutdoorSite`); only made-up sites have defaults here."""
+    return getattr(module, 'TIME_ZONE', None) or UTC
+
+
+def site_defaults_of(module: ModuleType | None) -> dict:
+    """The location module's defaults of a site entry (`SITE`), or none."""
+    return dict(getattr(module, 'SITE', None) or {})
 
 
 def location(code: str | None) -> ModuleType | None:
@@ -44,7 +60,7 @@ def recognize(path: str, head: str | None) -> tuple[ModuleType, str] | None:
 
 def read(path: str, content: bytes, zone=None) -> OutdoorFileData | None:
     """Everything in the file at `path` with `content`, checked, with local times read in
-    `zone` (default: the location module's `TIME_ZONE`); `None` if no location recognizes
+    `zone` (default: the location module's, else UTC); `None` if no location recognizes
     it. Raises where the location's reader or the check fails."""
     found = recognize(path, content[:12000].decode('utf-8', errors='replace'))
     if found is None:
