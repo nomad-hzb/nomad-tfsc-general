@@ -19,6 +19,24 @@ class TFSCGeneralExperimentParserEntryPoint(ParserEntryPoint):
         return TFSCGeneralExperimentParser(**self.dict())
 
 
+class TFSCOutdoorParserEntryPoint(ParserEntryPoint):
+    def load(self):
+        from nomad_tfsc_general.parsers.outdoor_parser import TFSCOutdoorParser
+
+        return TFSCOutdoorParser(**self.dict())
+
+
+tfsc_outdoor_parser = TFSCOutdoorParserEntryPoint(
+    name='TFSCOutdoorParser',
+    description="""
+    Outdoor monitoring files of the TFSC outdoor sites. A file is taken only if one
+    of the location modules in `file_parser/outdoor` recognizes it.
+    """,
+    mainfile_name_re=r'^.+\.(csv|CSV|txt|TXT|dat|DAT|tsv|TSV)$',
+    mainfile_mime_re=r'(application|text)/.*',
+)
+
+
 tfsc_general_parser = TFSCGeneralParserEntryPoint(
     name='TFSCGeneralParser',
     description='Parser for TFSC General files',
