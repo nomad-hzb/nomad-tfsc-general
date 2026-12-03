@@ -28,6 +28,10 @@ class CombinedTest:
     load: str | None
     #: cm²
     area: float | None = None
+    #: The setup channel(s) the device was connected to, e.g. `Ch04`.
+    channel: str | None = None
+    #: The device's name(s) as the logger wrote them, e.g. `Jun26_Mar25-Rp-54H`.
+    logger_name: str | None = None
     #: Device points that more than one file holds (overlapping files); each is kept
     #: once, from the file whose data end latest.
     overlapping_points: int = 0
@@ -123,6 +127,8 @@ def combine(
 
     loads = {d.load for d in devices if d.load}
     areas = [d.area for d in devices if d.area]
+    channels = {d.channel for d in devices if d.channel}
+    logger_names = {d.logger_name for d in devices if d.logger_name}
     return CombinedTest(
         sample_id=sample_id,
         environment=environment,
@@ -130,6 +136,8 @@ def combine(
         jv_parameters=jv_parameters,
         load=', '.join(sorted(loads)) or None,
         area=areas[0] if areas else None,
+        channel=', '.join(sorted(channels)) or None,
+        logger_name=', '.join(sorted(logger_names)) or None,
         overlapping_points=given - kept,
     )
 

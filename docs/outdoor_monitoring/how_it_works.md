@@ -62,9 +62,20 @@ Every site has its own file formats, so every site has its own small module,
 
 New modules are found automatically; nothing else needs to be registered.
 
-For location 2 the file name gives the sample: a NOMAD ID before the first dot wins
-(`PERS_VTT_250_J_1_C-1.Ch04_…`), otherwise the part after `<Mon><YY>-` in the logger's
-name (`Ch04_Jun26_Mar25-PE-33G_outdoor_Lifetime_…` → `PE-33G`). The location 2 module
+For location 2 the file name gives the sample and the measurement channel. A NOMAD ID
+before the first dot wins (`PERS_VTT_250_J_1_C-1.Ch04_…`). Otherwise the sample is
+everything between the channel and the logger's word before `_Lifetime`:
+`Ch04_Jun26_Mar25-PE-33G_outdoor_Lifetime_…` → sample `Jun26_Mar25-PE-33G`, channel
+`Ch04`. The mounting date in front of the module's name makes a re-mounted module a new
+test. The channel and the logger's name of the module (also when a NOMAD ID is put in
+front) are stored with the device, shown in the dashboard's overview and searchable
+(`data.summary.logger_name`, and the logger's name also in the search box).
+
+Samples made by the TFSC Excel workflow have IDs like `PERS_<project>_<batch>_<subbatch>_C-<n>`.
+Put that ID in front of the outdoor file name so that the test links to the sample. If a
+file was uploaded without it, upload it again with the ID in front, then delete the old
+file and the old test (`outdoor_tests/LOCATION_2_<logger name>.archive.json`), which
+nothing removes automatically. The location 2 module
 also corrects the logger's conventions: currents change sign, FF goes from a fraction to
 %, and the solar intensity goes from mW/cm² to W/m² (× 10).
 

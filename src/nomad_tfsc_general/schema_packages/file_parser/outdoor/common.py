@@ -129,6 +129,10 @@ class DeviceData:
     jv_parameters: TimeSeries | None = None
     #: cm²: the area the current density and efficiency refer to.
     area: float | None = None
+    #: The channel of the setup the device is connected to, e.g. `Ch04`.
+    channel: str | None = None
+    #: The device's name as the logger wrote it, where the file is named by a NOMAD id.
+    logger_name: str | None = None
 
 
 @dataclass

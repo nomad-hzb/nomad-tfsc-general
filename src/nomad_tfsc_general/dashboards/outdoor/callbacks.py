@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 OVERVIEW_COLUMNS = {
     'sample': ('Sample', 'sample_id', None),
     'site': ('Site', 'site_name', None),
+    'logger_name': ('Logger name', 'logger_name', None),
+    'channel': ('Channel', 'channel', None),
     'start': ('Start', 'start', None),
     'last_data': ('Last data', 'last_data', None),
     'days': ('Days', 'days_outdoors', 1),

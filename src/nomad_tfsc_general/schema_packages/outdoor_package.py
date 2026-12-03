@@ -299,6 +299,21 @@ class OutdoorDevice(ArchiveSection):
         unit='cm^2',
         description='The area the current density and the efficiency refer to.',
     )
+    channel = Quantity(
+        type=str,
+        description="""
+        The measurement channel of the setup the device is connected to, e.g. `Ch04`,
+        as the file names it. Several, comma separated, if it was moved.
+        """,
+    )
+    logger_name = Quantity(
+        type=str,
+        description="""
+        The device's name as the logger wrote it in the file name, e.g.
+        `Jun26_Mar25-Rp-54H`; the same as `sample_id` unless the file is named by a NOMAD
+        id in front.
+        """,
+    )
 
 
 class OutdoorDaily(OutdoorSeries):
@@ -321,6 +336,8 @@ class OutdoorSummary(ArchiveSection):
     location_code = Quantity(type=str, description='The site, by its location code.')
     site_name = Quantity(type=str, description='The name of the site.')
     sample_id = Quantity(type=str, description='The device.')
+    channel = Quantity(type=str, description='The measurement channel of the setup, e.g. `Ch04`.')
+    logger_name = Quantity(type=str, description="The device's name as the logger wrote it.")
     time_zone = Quantity(type=str, description='The time zone of the site, for days and plots.')
     start = Quantity(type=Datetime, description='The first device data.')
     last_data = Quantity(type=Datetime, description='The last device data.')
@@ -647,7 +664,12 @@ class TFSC_General_OutdoorFile(BaseMeasurement, PlotSection, EntryData):
         self.environment = series_section(OutdoorEnvironment, data.environment, logger)
         devices, samples = [], []
         for device in data.devices:
-            section = OutdoorDevice(sample_id=device.sample_id, area=device.area)
+            section = OutdoorDevice(
+                sample_id=device.sample_id,
+                area=device.area,
+                channel=device.channel,
+                logger_name=device.logger_name,
+            )
             section.tracking = series_section(OutdoorTracking, device.tracking, logger)
             if section.tracking is not None:
                 section.tracking.load = device.load
@@ -814,9 +836,9 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         self.figures = test_figures(self)
 
     def _methods(self, archive: 'EntryArchive') -> None:
-        """Makes the test findable by its method in NOMAD's search, as
-        nomad-pv-stability-standards does for its standards: `outdoor stability test`
-        and the ISOS protocol applied."""
+        """Makes the test findable in NOMAD's search: by its method, as
+        nomad-pv-stability-standards does for its standards (`outdoor stability test`
+        and the ISOS protocol applied), and by the logger's name of its device."""
         from nomad.datamodel.results import ELN, Results
 
         if archive.results is None:
@@ -825,6 +847,11 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
             archive.results.eln = ELN()
         standard = self.applied_standard.name if self.applied_standard is not None else None
         archive.results.eln.methods = [m for m in ('outdoor stability test', standard) if m]
+        # the logger's names of the device, where the files are named by a NOMAD id
+        logger_names = (self.summary.logger_name or '') if self.summary is not None else ''
+        names = [n.strip() for n in logger_names.split(',') if n.strip() and n.strip() != self.sample_id]
+        if names:
+            archive.results.eln.names = sorted({*(archive.results.eln.names or []), *names})
 
     def combine(self, found: dict, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
         """Derives the combined data from `found`, the data of each outdoor file of
@@ -865,7 +892,9 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
             else None
         )
         self.environment = series_section(OutdoorEnvironment, test.environment, logger)
-        self.device = OutdoorDevice(sample_id=self.sample_id, area=test.area)
+        self.device = OutdoorDevice(
+            sample_id=self.sample_id, area=test.area, channel=test.channel, logger_name=test.logger_name
+        )
         self.device.tracking = series_section(OutdoorTracking, test.tracking, logger)
         if self.device.tracking is not None:
             self.device.tracking.load = test.load
@@ -897,6 +926,8 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
             location_code=module.LOCATION,
             site_name=site_name(self.site, module),
             sample_id=self.sample_id,
+            channel=test.channel,
+            logger_name=test.logger_name,
             time_zone=self.time_zone,
             **values,
         )

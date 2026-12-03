@@ -18,17 +18,20 @@ moment. The first line is the column header and starts with `Time<TAB>H elapsed<
     Tempnow, C / Airpressure, mbar / Humidity, % / Precipitation1h, mm /
     Precipitation1d, mm / Windspeed, m/s: the weather station
 
-File names (user, 2026-12-02), and the sample taken from them, in this order:
+File names (user, 2026-12-03): `[<NOMAD id>.]Ch<NN>_<sample>[_<word>]_Lifetime_<YYYYMMDD>_<HHMMSS>.txt`.
+`Ch<NN>` is the setup's measurement channel the device is connected to (stored as the
+device's `channel`). The sample is taken in this order:
 
 1. `<NOMAD id>.<rest>`: the NOMAD id before the first dot, as for the other TFSC files.
    It names the sample entry where the logger's name is older than the lab's naming,
    e.g. `PERS_VTT_250_J_1_C-1.Ch04_Jun26_Mar25-Rp-54H_outdoor_Lifetime_…` ->
    `PERS_VTT_250_J_1_C-1`.
-2. `<channel>_<…>_<Mon><YY>-<sample>[_<word>]_Lifetime_<YYYYMMDD>_<HHMMSS>.txt`: what
-   follows the first `<Mon><YY>-` after the channel, up to the word before `_Lifetime`
-   (`outdoor`, `test3`, …, or none); the sample may contain `-` and `_`, e.g.
-   `Ch04_Jun26_Mar25-Rp-54H_outdoor_Lifetime_20260813_132504.txt` -> `Rp-54H`,
-   `Ch04_Jun26_Mar25-Rp-54H_test3_Lifetime_20260629_153016.txt` -> `Rp-54H`.
+2. Everything between the channel and the logger's word before `_Lifetime` (`outdoor`,
+   `test3`: letters and digits only, no `-`; it may be missing). The user puts the
+   mounting date in front of the module's name, so that a module mounted again is a new
+   test, e.g. `Ch04_Jun26_Mar25-Rp-54H_outdoor_Lifetime_20260813_132504.txt` ->
+   `Jun26_Mar25-Rp-54H`. Without the logger's word, a last `_` part without `-` would be
+   taken for that word.
 3. Else the part before `_outdoor` or `_Lifetime`.
 
 The single J–V sweeps of this site (`*.jv.txt` with a `Voltage (V)` table) are read
@@ -110,6 +113,8 @@ def read(kind: str, content: bytes, path: str, zone=None) -> OutdoorFileData:
     data.devices.append(
         DeviceData(
             sample_id=sample_id(path),
+            channel=channel(path),
+            logger_name=logger_name(path),
             jv_parameters=jv,
             area=float(np.nanmedian(area)) / 100 if area is not None else None,  # mm² -> cm²
         )
@@ -117,21 +122,44 @@ def read(kind: str, content: bytes, path: str, zone=None) -> OutdoorFileData:
     return data
 
 
-#: `Ch04_Jun26_Mar25-PE-33G_outdoor_Lifetime_20260813_132504`: the sample after the
-#: channel, one more part and `<Mon><YY>-`, up to the one word (any, or none) before
-#: `_Lifetime`.
-FILE_NAME = re.compile(r'^Ch\d+_[^_]+_[A-Za-z]{3}\d{2}-(?P<sample>.+?)(?:_[^_]+)?_Lifetime_\d{8}_\d{6}$')
+#: `Ch04_Jun26_Mar25-PE-33G_outdoor_Lifetime_20260813_132504`: the channel, then the
+#: sample up to the logger's word (letters and digits, may be missing) before `_Lifetime`.
+FILE_NAME = re.compile(r'^(?P<channel>Ch\d+)_(?P<sample>.+?)(?:_[A-Za-z0-9]+)?_Lifetime_\d{8}_\d{6}$')
+#: The channel at the start of the logger's name.
+CHANNEL = re.compile(r'^(?P<channel>Ch\d+)_')
+
+
+def _stem(path: str) -> str:
+    name = os.path.basename(path)
+    return name[: -len('.txt')] if name.lower().endswith('.txt') else name
+
+
+def _logger_part(path: str) -> str:
+    """The name the logger wrote: the file name without a NOMAD id in front."""
+    return _stem(path).split('.')[-1]
+
+
+def channel(path: str) -> str | None:
+    """The measurement channel of a lifetime file, e.g. `Ch04`, from its name."""
+    match = CHANNEL.search(_logger_part(path))
+    return match.group('channel') if match else None
+
+
+def logger_name(path: str) -> str | None:
+    """The module's name in the logger's part of the file name, e.g.
+    `Jun26_Mar25-Rp-54H`, also when a NOMAD id is put in front; `None` for other names."""
+    match = FILE_NAME.search(_logger_part(path))
+    return match.group('sample') if match else None
 
 
 def sample_id(path: str) -> str:
     """The sample of a lifetime file, from its name (see the module's docstring)."""
-    name = os.path.basename(path)
-    stem = name[: -len('.txt')] if name.lower().endswith('.txt') else name
+    stem = _stem(path)
     if '.' in stem:  # a NOMAD id given before the name, which wins
         return stem.split('.')[0]
-    match = FILE_NAME.search(stem)
-    if match:
-        return match.group('sample')
+    name = logger_name(path)
+    if name:
+        return name
     for marker in ('_outdoor', '_Lifetime'):
         if marker in stem:
             return stem.split(marker)[0]
