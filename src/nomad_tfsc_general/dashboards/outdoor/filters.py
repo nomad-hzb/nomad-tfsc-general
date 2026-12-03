@@ -22,6 +22,7 @@ from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
     JV_PARAMETER_CHANNELS,
     TRACKING_CHANNELS,
     TimeSeries,
+    has_values,
 )
 
 #: Quantities looked up with the weather as well, for any device series.
@@ -111,10 +112,10 @@ def values_of(series: TimeSeries, environment: TimeSeries | None, name: str):
     if name == 'irradiance':
         return irradiance_at(series, environment)
     if name == 'temperature':
-        if _has(series, 'module_temperature'):
+        if has_values(series, 'module_temperature'):
             return series.channels['module_temperature']
         for channel in ('module_temperature', 'ambient_temperature'):
-            if _has(environment, channel):
+            if has_values(environment, channel):
                 return interpolate(environment, channel, series)
         return None
     return series.channels.get(name)
@@ -136,14 +137,7 @@ def apply(series: TimeSeries | None, environment: TimeSeries | None, set_ranges:
         if high is not None:
             inside &= values <= high
         keep &= inside
-    if not keep.any():
-        return None
-    return TimeSeries(
-        start=series.start,
-        time=series.time[keep],
-        channels={k: np.asarray(v)[keep] for k, v in series.channels.items()},
-        labels={k: [x for x, ok in zip(v, keep) if ok] for k, v in series.labels.items()},
-    )
+    return series.subset(keep)
 
 
 def describe(set_ranges: list) -> str:
@@ -164,10 +158,3 @@ def _number(value) -> float | None:
         return None if value is None or value == '' else float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _has(series, channel: str) -> bool:
-    if series is None:
-        return False
-    values = series.channels.get(channel)
-    return values is not None and bool(np.isfinite(values).any())

@@ -5,7 +5,6 @@ only chooses among the tests that NOMAD's search returns for the user now.
 """
 
 import logging
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -13,20 +12,10 @@ from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 
 from nomad_tfsc_general.dashboards.outdoor import data, filters
 from nomad_tfsc_general.dashboards.outdoor.layout import filter_row
+from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import has_values
 
 logger = logging.getLogger(__name__)
 
-#: The rows of the time-series tab: the device under the weather, then the J–V scans.
-TIMESERIES_ROWS = [
-    ('Irradiance (W/m²)', ['irradiance', 'global_horizontal_irradiance']),
-    ('Temperature (°C)', ['ambient_temperature', 'module_temperature']),
-    ('Efficiency (%)', ['efficiency']),
-    ('P<sub>MPP</sub> (mW)', ['maximum_power']),
-    ('Power density (mW/cm²)', ['power_density']),
-    ('FF (%)', ['fill_factor']),
-    ('V<sub>oc</sub> (V)', ['open_circuit_voltage']),
-    ('J<sub>sc</sub> (mA/cm²)', ['short_circuit_current_density']),
-]
 
 #: The overview table: column id -> (header, summary key, factor to the shown unit).
 OVERVIEW_COLUMNS = {
@@ -203,7 +192,13 @@ def _in_sites(rows: list[dict], sites) -> list[dict]:
 
 
 def _timeseries(tests, period, set_ranges):
-    from nomad_tfsc_general.schema_packages.outdoor_plots import by_direction, stacked_figure
+    from nomad_tfsc_general.schema_packages.outdoor_plots import (
+        JV_DETAIL_ROWS,
+        TEST_ROWS,
+        by_direction,
+        stacked_figure,
+        without_irradiance,
+    )
 
     named, environments = [], set()
     for test in tests:
@@ -217,10 +212,10 @@ def _timeseries(tests, period, set_ranges):
             named.append((f'{test.label} tracking', tracking, zone))
         jv = filters.apply(_clip(test.jv_parameters, period, zone), test.environment, set_ranges)
         if jv is not None:
-            if environment is not None:  # the irradiance is drawn from the environment
-                jv = replace(jv, channels={k: v for k, v in jv.channels.items() if k != 'irradiance'})
+            if environment is not None:
+                jv = without_irradiance(jv)
             named += [(name, series, zone) for name, series in by_direction([(f'{test.label} J–V', jv)])]
-    return _graph(stacked_figure(named, TIMESERIES_ROWS, _zone_of(tests[0])))
+    return _graph(stacked_figure(named, TEST_ROWS + JV_DETAIL_ROWS, _zone_of(tests[0])))
 
 
 def _degradation(tests, period, set_ranges):
@@ -308,9 +303,9 @@ def _correlations(tests, period, set_ranges):
     ]
     named = []
     for test in tests:
-        series = test.tracking if _has(test.tracking, 'efficiency') else test.jv_parameters
+        series = test.tracking if has_values(test.tracking, 'efficiency') else test.jv_parameters
         series = filters.apply(_clip(series, period, _zone_of(test)), test.environment, set_ranges)
-        if not _has(series, 'efficiency'):
+        if not has_values(series, 'efficiency'):
             continue
         irradiance = filters.values_of(series, test.environment, 'irradiance')
         temperature = filters.values_of(series, test.environment, 'temperature')
@@ -405,13 +400,6 @@ def _analysis_of(test: data.TestData, set_ranges: list):
     )
     result = analyse(kept, zone)
     return result.daily, result.lifetimes
-
-
-def _has(series, channel: str) -> bool:
-    if series is None:
-        return False
-    values = series.channels.get(channel)
-    return values is not None and bool(np.isfinite(values).any())
 
 
 def _zone_of(test) -> str:

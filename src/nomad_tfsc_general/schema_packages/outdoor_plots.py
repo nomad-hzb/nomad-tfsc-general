@@ -20,14 +20,13 @@ from nomad.datamodel.metainfo.plot import PlotlyFigure
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import (
     EFFICIENCY_IRRADIANCE_THRESHOLD,
 )
+from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import MAX_GAP, has_values
 
 if TYPE_CHECKING:
     from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import TimeSeries
 
 #: At most this many points per trace; longer series are thinned evenly.
 MAX_POINTS = 4000
-#: s: lines are broken where points are further apart, e.g. over night.
-LINE_GAP = 3600.0
 
 #: px: the height of one row, and of everything around the rows.
 ROW_HEIGHT = 170
@@ -49,14 +48,19 @@ TRACKING_ROWS = [
     ('Current density (mA/cm²)', ['current_density']),
     ('Module temperature (°C)', ['module_temperature']),
 ]
-JV_ROWS = [
-    ('PCE (%)', ['efficiency']),
-    ('P<sub>MPP</sub> (mW)', ['maximum_power']),
+#: The J–V parameters besides the efficiency and power.
+JV_DETAIL_ROWS = [
     ('FF (%)', ['fill_factor']),
     ('V<sub>oc</sub> (V)', ['open_circuit_voltage']),
     ('J<sub>sc</sub> (mA/cm²)', ['short_circuit_current_density']),
 ]
-#: The device under the weather: the test entry's overview and the dashboard's.
+JV_ROWS = [
+    ('PCE (%)', ['efficiency']),
+    ('P<sub>MPP</sub> (mW)', ['maximum_power']),
+    *JV_DETAIL_ROWS,
+]
+#: The device under the weather: the test entry's overview; the dashboard adds
+#: `JV_DETAIL_ROWS`.
 TEST_ROWS = [
     ('Irradiance (W/m²)', ['irradiance', 'global_horizontal_irradiance']),
     ('Temperature (°C)', ['ambient_temperature', 'module_temperature']),
@@ -148,12 +152,15 @@ def test_traces(sample_id: str, environment, tracking, jv: list) -> list:
     traces = [('', s) for s in (environment,) if s is not None]
     traces += [(f'{sample_id} tracking', s) for s in (tracking,) if s is not None]
     for name, series in jv:
-        shown = series
-        if environment is not None:  # its irradiance is drawn once, from the environment
-            channels = {k: v for k, v in series.channels.items() if k != 'irradiance'}
-            shown = replace(series, channels=channels)
+        shown = without_irradiance(series) if environment is not None else series
         traces.append((name.replace(sample_id, f'{sample_id} J–V', 1), shown))
     return traces
+
+
+def without_irradiance(series):
+    """`series` without its irradiance: where the environment is drawn too, the
+    irradiance is drawn once, from the environment."""
+    return replace(series, channels={k: v for k, v in series.channels.items() if k != 'irradiance'})
 
 
 def in_light(series, threshold: float = EFFICIENCY_IRRADIANCE_THRESHOLD):
@@ -168,18 +175,13 @@ def in_light(series, threshold: float = EFFICIENCY_IRRADIANCE_THRESHOLD):
 def zone_of(code: str | None) -> str:
     """The default time zone of the site whose location module is `code`; entries carry
     their site entry's zone as `time_zone`, which wins."""
-    from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
+    from nomad_tfsc_general.schema_packages.file_parser.outdoor import default_zone, location
 
-    module = location(code)
-    from nomad_tfsc_general.schema_packages.file_parser.outdoor import default_zone
-
-    return str(default_zone(module))
+    return str(default_zone(location(code)))
 
 
 def by_direction(named: list) -> list:
     """The J–V series split by scan direction, named `<sample> <direction>`."""
-    from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import TimeSeries
-
     split = []
     for name, series in named:
         if series is None:
@@ -190,27 +192,16 @@ def by_direction(named: list) -> list:
             continue
         for direction in dict.fromkeys(directions):
             keep = np.array([d == direction for d in directions])
-            split.append(
-                (
-                    f'{name} {direction}',
-                    TimeSeries(
-                        start=series.start,
-                        time=series.time[keep],
-                        channels={k: v[keep] for k, v in series.channels.items()},
-                    ),
-                )
-            )
+            split.append((f'{name} {direction}', series.subset(keep)))
     return split
 
 
 def local_times(series: 'TimeSeries', zone: str, index=None) -> list[str]:
     """The times of `series` as local times of `zone`, as Plotly reads them."""
-    import pandas as pd
-
-    times = series.absolute_times()
+    times = series.local_times(zone)
     if index is not None:
         times = times[index]
-    return pd.to_datetime(times).tz_localize('UTC').tz_convert(zone).strftime('%Y-%m-%d %H:%M:%S').tolist()
+    return times.strftime('%Y-%m-%d %H:%M:%S').tolist()
 
 
 def stacked_figure(
@@ -222,7 +213,7 @@ def stacked_figure(
 ) -> dict:
     """Stacked rows with a shared time axis: the rows of `rows` that any series has
     data for; one trace per series and channel. Lines break at gaps longer than
-    `LINE_GAP`; `markers` draws points, with `lines` also lines.
+    `MAX_GAP`; `markers` draws points, with `lines` also lines.
 
     Times are drawn as local clock times: each item of `named` is `(name, series)` or
     `(name, series, zone)`, and each series is drawn in its own zone (default `zone`),
@@ -235,7 +226,7 @@ def stacked_figure(
     shown = [
         (title, channels)
         for title, channels in rows
-        if any(_has(series, c) for _, series, _ in named for c in channels)
+        if any(has_values(series, c) for _, series, _ in named for c in channels)
     ]
     if not shown:
         return _empty_figure()
@@ -246,7 +237,7 @@ def stacked_figure(
             index = _thinned(len(series.time))
             times = local_times(series, series_zone, index)
             for channel in channels:
-                if not _has(series, channel):
+                if not has_values(series, channel):
                     continue
                 label = ' '.join(filter(None, [name, NAMES.get(channel) if len(channels) > 1 else None]))
                 x, y = _broken(times, series.time[index], series.channels[channel][index], mode)
@@ -291,7 +282,7 @@ def degradation_figure(named: list[tuple[str, 'TimeSeries', object]]) -> dict:
     figure = go.Figure()
     drawn = False
     for name, daily, start in named:
-        if daily is None or not _has(daily, 'normalized_efficiency'):
+        if daily is None or not has_values(daily, 'normalized_efficiency'):
             continue
         midnights = daily.absolute_times().astype('datetime64[s]').astype(np.int64)
         origin = start.timestamp() if start is not None else float(midnights[0])
@@ -330,7 +321,9 @@ def correlation_figure(named: list[tuple[str, 'TimeSeries']], against: str, titl
     import plotly.graph_objects as go
 
     figure = go.Figure()
-    pairs = [(n, s) for n, s in named if s is not None and _has(s, 'efficiency') and _has(s, against)]
+    pairs = [
+        (n, s) for n, s in named if s is not None and has_values(s, 'efficiency') and has_values(s, against)
+    ]
     if not pairs:
         return _empty_figure(f'No efficiency with {title.lower()}')
     origin = min(float(s.absolute_times()[0].astype('datetime64[s]').astype(np.int64)) for _, s in pairs)
@@ -389,13 +382,13 @@ def light_panel_figure(named: list[tuple]) -> dict:
 
     points = []
     for name, series, environment, zone in named:
-        if series is None or not any(_has(series, c) for c, _, _ in LIGHT_PANEL):
+        if series is None or not any(has_values(series, c) for c, _, _ in LIGHT_PANEL):
             continue
         irradiance = irradiance_at(series, environment)
         if irradiance is None:
             continue
         temperature = None
-        if environment is not None and _has(environment, 'ambient_temperature'):
+        if environment is not None and has_values(environment, 'ambient_temperature'):
             temperature = interpolate(environment, 'ambient_temperature', series)
         index = _thinned(len(series.time))
         intensity = np.asarray(irradiance, dtype=np.float64)[index] / 10  # W/m² -> mW/cm²
@@ -420,7 +413,7 @@ def light_panel_figure(named: list[tuple]) -> dict:
         times = np.array(local_times(series, zone, index))
         colour = temperature[index] if temperature is not None else np.full(len(index), np.nan)
         for place, (channel, title, factor) in enumerate(LIGHT_PANEL):
-            if not _has(series, channel):
+            if not has_values(series, channel):
                 continue
             values = np.asarray(series.channels[channel], dtype=np.float64)[index] * factor
             keep = light & np.isfinite(values)
@@ -492,12 +485,12 @@ def _empty_figure(text: str = 'No data') -> dict:
 
 
 def _broken(times: list[str], seconds: np.ndarray, values: np.ndarray, mode: str):
-    """`x, y` for Plotly, with a `None` point in each gap longer than `LINE_GAP` so
+    """`x, y` for Plotly, with a `None` point in each gap longer than `MAX_GAP` so
     that lines do not run across nights or outages."""
     y = [None if not np.isfinite(v) else float(v) for v in values]
     if mode == 'markers' or len(seconds) < 2:
         return times, y
-    gaps = set(np.nonzero(np.diff(seconds) > LINE_GAP)[0].tolist())
+    gaps = set(np.nonzero(np.diff(seconds) > MAX_GAP)[0].tolist())
     if not gaps:
         return times, y
     x_out, y_out = [], []
@@ -514,14 +507,9 @@ def _first_row(shown, series, channel) -> int:
     """The row where the trace of a series' `channel` first appears: only that one
     shows in the legend."""
     for row, (_, channels) in enumerate(shown, start=1):
-        if channel in channels and _has(series, channel):
+        if channel in channels and has_values(series, channel):
             return row
     return 0
-
-
-def _has(series, channel: str) -> bool:
-    values = series.channels.get(channel)
-    return values is not None and bool(np.isfinite(values).any())
 
 
 def _thinned(length: int) -> np.ndarray:

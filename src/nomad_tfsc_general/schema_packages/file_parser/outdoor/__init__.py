@@ -2,33 +2,59 @@
 
 Each site writes its own combination of files, e.g. a weather station file, one file
 per device, or one file for everything. One module `location_<code>.py` per site
-knows its files; `location_template.py` describes the interface and is the model for
-new sites. `LOCATIONS` lists the modules that are asked, in order.
+knows its files: adding a site is adding such a module, which registers itself
+(`LOCATIONS`). `location_template.py` describes the interface and is the model for new
+sites. A site's details (name, coordinates, time zone, ISOS standard) are not kept in
+code but in its site entry, `TFSC_General_OutdoorSite`, made in the ELN.
+
+No NOMAD imports here or in the modules, so that readers stay simple to test.
 """
 
+import importlib
+import pkgutil
 from types import ModuleType
 from zoneinfo import ZoneInfo
 
-from nomad_tfsc_general.schema_packages.file_parser.outdoor import location_2, location_template
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
     OutdoorFileData,
     check,
 )
 
-LOCATIONS: tuple[ModuleType, ...] = (location_2, location_template)
+
+def _location_modules() -> tuple[ModuleType, ...]:
+    """Every `location_<code>` module of this package, the template last (it is asked
+    last when recognizing files)."""
+    names = sorted(info.name for info in pkgutil.iter_modules(__path__) if info.name.startswith('location_'))
+    names.sort(key=lambda name: name == 'location_template')
+    return tuple(importlib.import_module(f'{__name__}.{name}') for name in names)
+
+
+#: The location modules that are asked, in order.
+LOCATIONS: tuple[ModuleType, ...] = _location_modules()
 
 #: The time zone files are read in where neither the site entry nor the location module
 #: gives one.
 UTC = ZoneInfo('UTC')
 
 
-def default_zone(module: ModuleType | None):
+def valid_zone(name: str | None) -> ZoneInfo | None:
+    """The time zone of the IANA name `name`, e.g. `Europe/Helsinki`; `None` if there is
+    none of that name."""
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return None
+
+
+def default_zone(module: ModuleType | None) -> ZoneInfo:
     """The location module's default time zone, or UTC. Real sites keep theirs in their
-    site entry (`TFSC_General_OutdoorSite`); only made-up sites have defaults here."""
+    site entry; only the made-up template has a default here."""
     return getattr(module, 'TIME_ZONE', None) or UTC
 
 
-def site_defaults_of(module: ModuleType | None) -> dict:
+def module_site(module: ModuleType | None) -> dict:
     """The location module's defaults of a site entry (`SITE`), or none."""
     return dict(getattr(module, 'SITE', None) or {})
 

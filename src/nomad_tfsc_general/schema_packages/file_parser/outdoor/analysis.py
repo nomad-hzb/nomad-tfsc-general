@@ -28,10 +28,8 @@ import numpy as np
 import pandas as pd
 
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import CombinedTest
-from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import TimeSeries
+from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import MAX_GAP, TimeSeries, has_values
 
-#: s: points further apart are not integrated across.
-MAX_GAP = 3600.0
 #: A day counts for the efficiency only with at least this many points.
 MIN_POINTS_PER_DAY = 3
 #: kWh/m²: below this daily insolation no performance ratio is given; on dark days the
@@ -75,7 +73,7 @@ class Analysis:
 def efficiency_series(test: CombinedTest) -> tuple[TimeSeries | None, str | None]:
     """The efficiency over time and where it comes from."""
     for series, source in ((test.tracking, 'tracking'), (test.jv_parameters, 'J–V scans')):
-        if series is not None and _finite(series.channels.get('efficiency')):
+        if has_values(series, 'efficiency'):
             return series, source
     return None, None
 
@@ -171,37 +169,26 @@ def _summary(test: CombinedTest, result: Analysis, table: pd.DataFrame, start) -
 # Helpers
 
 
-def _finite(values) -> bool:
-    return values is not None and bool(np.isfinite(values).any())
-
-
 def _with_channel(name: str, *candidates) -> TimeSeries | None:
     """The first of `candidates` that has values of `name`."""
-    for series in candidates:
-        if series is not None and _finite(series.channels.get(name)):
-            return series
-    return None
+    return next((series for series in candidates if has_values(series, name)), None)
 
 
 def _power(test: CombinedTest):
     """`((series, W), method)` of the delivered power, or `(None, None)`."""
     tracking, jv = test.tracking, test.jv_parameters
-    if tracking is not None and _finite(tracking.channels.get('power')):
+    if has_values(tracking, 'power'):
         return (tracking, tracking.channels['power']), 'tracking power'
-    if tracking is not None and test.area and _finite(tracking.channels.get('power_density')):
+    if test.area and has_values(tracking, 'power_density'):
         watts = tracking.channels['power_density'] * test.area / 1000  # mW/cm² × cm² -> W
         return (tracking, watts), 'tracking power density × area'
-    if jv is not None and _finite(jv.channels.get('maximum_power')):
+    if has_values(jv, 'maximum_power'):
         return (jv, jv.channels['maximum_power'] / 1000), 'J–V scans (Pmpp), estimate'
     return None, None
 
 
-def _local(series: TimeSeries, zone) -> pd.DatetimeIndex:
-    return pd.to_datetime(series.absolute_times()).tz_localize('UTC').tz_convert(zone)
-
-
 def _days(series: TimeSeries, zone) -> np.ndarray:
-    return np.asarray(_local(series, zone).date)
+    return np.asarray(series.local_times(zone).date)
 
 
 def _integral_per_day(series: TimeSeries, values: np.ndarray, zone) -> pd.Series:

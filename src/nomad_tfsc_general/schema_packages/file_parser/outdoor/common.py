@@ -12,6 +12,10 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
+#: s: points further apart than this are not connected: no interpolation, no integral and
+#: no plotted line across such a gap, e.g. a night or an outage.
+MAX_GAP = 3600.0
+
 #: The channels of the site's environment: name -> (unit, description).
 ENVIRONMENT_CHANNELS = {
     'irradiance': ('W/m^2', 'Irradiance in the plane of the devices (plane of array).'),
@@ -76,8 +80,40 @@ class TimeSeries:
 
     def absolute_times(self) -> np.ndarray:
         """The times as `datetime64[ms]` in UTC."""
-        start = np.datetime64(self.start.astimezone(timezone.utc).replace(tzinfo=None), 'ms')
-        return start + np.round(self.time * 1000).astype('timedelta64[ms]')
+        return utc64(self.start) + np.round(self.time * 1000).astype('timedelta64[ms]')
+
+    def local_times(self, zone):
+        """The times as a pandas `DatetimeIndex` in the time zone `zone`."""
+        import pandas as pd
+
+        return pd.to_datetime(self.absolute_times()).tz_localize('UTC').tz_convert(zone)
+
+    def subset(self, keep: np.ndarray) -> 'TimeSeries | None':
+        """The points where `keep` is true, as a series of their own that starts at the
+        first of them; `None` where none is kept."""
+        keep = np.asarray(keep, dtype=bool)
+        if not keep.any():
+            return None
+        time = self.time[keep]
+        return TimeSeries(
+            start=self.start + timedelta(seconds=float(time[0])),
+            time=time - time[0],
+            channels={k: np.asarray(v)[keep] for k, v in self.channels.items()},
+            labels={k: [x for x, ok in zip(v, keep) if ok] for k, v in self.labels.items()},
+        )
+
+
+def utc64(moment: datetime) -> np.datetime64:
+    """An aware datetime as `datetime64[ms]` in UTC."""
+    return np.datetime64(moment.astimezone(timezone.utc).replace(tzinfo=None), 'ms')
+
+
+def has_values(series: 'TimeSeries | None', channel: str) -> bool:
+    """Whether `series` has at least one finite value of `channel`."""
+    if series is None:
+        return False
+    values = series.channels.get(channel)
+    return values is not None and bool(np.isfinite(values).any())
 
 
 @dataclass

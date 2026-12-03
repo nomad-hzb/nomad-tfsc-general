@@ -33,7 +33,8 @@ from nomad_pv_stability_standards.schema_packages.standard import AppliedStandar
 from nomad_tfsc_general.schema_packages.file_parser.outdoor import (
     LOCATIONS,
     default_zone,
-    site_defaults_of,
+    module_site,
+    valid_zone,
 )
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.analysis import DAILY_CHANNELS
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.combine import EFFICIENCY_IRRADIANCE_THRESHOLD
@@ -393,18 +394,24 @@ def series_of(section) -> 'TimeSeries | None':
     return TimeSeries(start=section.start_time, time=time, channels=channels, labels=labels)
 
 
+def split_standard(written: str) -> tuple[str, str | None]:
+    """`ISOS-O-2 (MPP)` as `('ISOS-O-2', 'MPP')`: the protocol and the choices made in
+    parentheses (as nomad-ready-pv writes applied standards); `ISOS-O-3` as
+    `('ISOS-O-3', None)`."""
+    name, _, variant = written.partition('(')
+    return name.strip(), variant.rstrip(') ').strip() or None
+
+
 def site_defaults(module) -> dict:
     """The defaults of a site entry from its location module; none for real sites,
     whose information is entered in the site entry."""
-    defaults = site_defaults_of(module)
+    defaults = module_site(module)
     if getattr(module, 'TIME_ZONE', None):
         defaults['time_zone'] = str(module.TIME_ZONE)
     if getattr(module, 'DEFAULT_STANDARD', None):
-        # `ISOS-O-2 (MPP)`: the protocol, and the choices in parentheses
-        name, _, variant = module.DEFAULT_STANDARD.partition('(')
-        defaults['default_standard'] = name.strip()
-        if variant.rstrip(') ').strip():
-            defaults['default_variant'] = variant.rstrip(') ').strip()
+        defaults['default_standard'], variant = split_standard(module.DEFAULT_STANDARD)
+        if variant:
+            defaults['default_variant'] = variant
     return defaults
 
 
@@ -413,28 +420,56 @@ def site_path(code: str) -> str:
     return f'{SITES_FOLDER}/{code}.archive.json'
 
 
-def find_site(archive: 'EntryArchive', code: str, logger: 'BoundLogger') -> str | None:
-    """A reference to a site entry of `code` the uploader can see: published ones
-    first, then the oldest; `None` where there is none or search fails."""
+def site_name(site, module) -> str:
+    """The site's name: its entry's, else the module's default, else the location code."""
+    return site_value(site, 'name') or module_site(module).get('name') or module.LOCATION
+
+
+# Finding entries by NOMAD's search
+
+
+def _hits(archive: 'EntryArchive | None', query: dict, owner: str, logger, what: str) -> list[dict]:
+    """The entries the search finds for `query`, as the uploader of `archive` (without
+    `archive`: as nobody, i.e. what everyone can see); none, with a warning, where the
+    search fails, e.g. outside NOMAD's processing."""
     from nomad.search import MetadataPagination, search
 
     try:
+        user_id = archive.metadata.main_author.user_id if archive is not None else None
         result = search(
-            owner='visible',
-            user_id=archive.metadata.main_author.user_id,
-            query={'entry_type': 'TFSC_General_OutdoorSite', 'results.eln.lab_ids': code},
-            pagination=MetadataPagination(page_size=20),
+            owner=owner, user_id=user_id, query=query, pagination=MetadataPagination(page_size=20)
         )
     except Exception as error:
-        logger.warning('could not search the outdoor site', site=code, exc_info=error)
-        return None
-    hits = sorted(result.data, key=lambda hit: (not hit.get('published'), str(hit.get('upload_create_time'))))
-    if not hits:
-        return None
+        if logger is not None:
+            logger.warning(f'could not search the {what}', query=str(query), exc_info=error)
+        return []
+    return result.data
+
+
+def _oldest_published_first(hits: list[dict]) -> list[dict]:
+    """Published entries first, each group oldest first, so that the choice stays the
+    same as more entries appear."""
+    return sorted(
+        hits,
+        key=lambda hit: (
+            not hit.get('published'),
+            str(hit.get('publish_time') or hit.get('upload_create_time')),
+        ),
+    )
+
+
+def _reference(hit: dict) -> str:
+    return f'../uploads/{hit["upload_id"]}/archive/{hit["entry_id"]}#data'
+
+
+def find_site(archive: 'EntryArchive', code: str, logger: 'BoundLogger') -> str | None:
+    """A reference to a site entry of `code` the uploader can see: published ones
+    first, then the oldest; `None` where there is none or search fails."""
+    query = {'entry_type': 'TFSC_General_OutdoorSite', 'results.eln.lab_ids': code}
+    hits = _oldest_published_first(_hits(archive, query, 'visible', logger, 'outdoor site'))
     if len(hits) > 1:
         logger.info('several site entries of this code; the first is taken', site=code)
-    hit = hits[0]
-    return f'../uploads/{hit["upload_id"]}/archive/{hit["entry_id"]}#data'
+    return _reference(hits[0]) if hits else None
 
 
 def site_reference(archive: 'EntryArchive', code: str, logger: 'BoundLogger') -> str | None:
@@ -465,7 +500,7 @@ def site_reference(archive: 'EntryArchive', code: str, logger: 'BoundLogger') ->
     found = find_site(archive, code, logger)
     if found is not None or not isinstance(context, ServerContext):
         return found
-    if not site_defaults_of(module):
+    if not module_site(module):
         # A real site: its entry is made in the ELN, not here.
         logger.warning(
             'no site entry of this location: create a TFSC_General_OutdoorSite with this '
@@ -484,18 +519,6 @@ def site_reference(archive: 'EntryArchive', code: str, logger: 'BoundLogger') ->
         logger.warning('could not create the outdoor site', site=code, exc_info=error)
         return None
     return own
-
-
-def valid_zone(name: str | None):
-    """The time zone of the IANA name `name`, or `None` if there is none of that name."""
-    from zoneinfo import ZoneInfo
-
-    if not name:
-        return None
-    try:
-        return ZoneInfo(name)
-    except Exception:
-        return None
 
 
 def site_zone(site, module, logger: 'BoundLogger | None' = None):
@@ -525,57 +548,29 @@ def sample_reference(
 ) -> CompositeSystemReference | None:
     """A reference to the sample entry with the lab ID `sample_id`, preferring one in
     this upload; `None` with a warning where none is found or search fails."""
-    from nomad.search import MetadataPagination, search
-
-    try:
-        result = search(
-            owner='all',
-            query={'results.eln.lab_ids': sample_id},
-            pagination=MetadataPagination(page_size=10),
-            user_id=archive.metadata.main_author.user_id,
-        )
-    except Exception as error:
-        logger.warning('could not search the sample', sample_id=sample_id, exc_info=error)
-        return None
-    hits = sorted(result.data, key=lambda hit: hit['upload_id'] != archive.metadata.upload_id)
+    query = {'results.eln.lab_ids': sample_id}
+    hits = _hits(archive, query, 'all', logger, 'sample')
+    hits = sorted(hits, key=lambda hit: hit['upload_id'] != archive.metadata.upload_id)
     if not hits:
         logger.warning('no sample with this lab ID', sample_id=sample_id)
         return None
-    hit = hits[0]
-    return CompositeSystemReference(
-        lab_id=sample_id,
-        name=sample_id,
-        reference=f'../uploads/{hit["upload_id"]}/archive/{hit["entry_id"]}#data',
-    )
+    return CompositeSystemReference(lab_id=sample_id, name=sample_id, reference=_reference(hits[0]))
 
 
-def find_standard(name: str) -> str | None:
+def find_standard(name: str, logger: 'BoundLogger | None' = None) -> str | None:
     """A reference to the standard `name` (e.g. `ISOS-O-3`) in a catalogue every user
-    can see, the one published first; `None` where there is none. After
-    `find_standard` of nomad-ready-pv."""
-    from nomad.search import MetadataPagination, search
-
-    result = search(
-        owner='visible',
-        query={'entry_type': 'StabilityStandard', 'entry_name': name},
-        pagination=MetadataPagination(page_size=1, order_by='publish_time', order='asc'),
-    )
-    if not result.data:
-        return None
-    hit = result.data[0]
-    return f'../uploads/{hit["upload_id"]}/archive/{hit["entry_id"]}#data'
+    can see (nomad-pv-stability-standards' example upload), the one published first;
+    `None` where there is none. After `find_standard` of nomad-ready-pv."""
+    query = {'entry_type': 'StabilityStandard', 'entry_name': name}
+    hits = _oldest_published_first(_hits(None, query, 'visible', logger, 'standard'))
+    return _reference(hits[0]) if hits else None
 
 
 def applied_standard(written: str, logger: 'BoundLogger') -> AppliedStandard:
     """`ISOS-O-3 (MPP)` as an applied standard referencing the catalogue's `ISOS-O-3`
     with the variant `MPP`; the name alone where the catalogue is not found."""
-    name, _, variant = written.partition('(')
-    name, variant = name.strip(), variant.rstrip(') ').strip() or None
-    try:
-        reference = find_standard(name)
-    except Exception as error:
-        logger.warning('could not look up the standard', standard=name, exc_info=error)
-        reference = None
+    name, variant = split_standard(written)
+    reference = find_standard(name, logger)
     if reference is None:
         logger.warning('no visible ISOS catalogue entry of this name', standard=name)
     return AppliedStandard(name=name, variant=variant, standard=reference)
@@ -645,7 +640,7 @@ class TFSC_General_OutdoorFile(BaseMeasurement, PlotSection, EntryData):
 
         module = location(data.location)
         self.location_code = module.LOCATION
-        self.location = site_defaults_of(module).get('name')
+        self.location = site_name(self.site, module)
         self.file_kind = data.kind
         self.method = 'Outdoor monitoring'
         self.datetime, self.end_time = data.period()
@@ -796,8 +791,7 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         if self.site is None:
             self.site = site_reference(archive, module.LOCATION, logger)
         if not self.name:
-            site_name = site_value(self.site, 'name') or site_defaults_of(module).get('name', module.LOCATION)
-            self.name = f'{self.sample_id} outdoors at {site_name}'
+            self.name = f'{self.sample_id} outdoors at {site_name(self.site, module)}'
         if archive.metadata is not None:
             archive.metadata.entry_name = self.name
 
@@ -816,7 +810,21 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         if self.applied_standard is not None:
             # added or changed after NOMAD normalized the sub-sections
             self.applied_standard.normalize(archive, logger)
+        self._methods(archive)
         self.figures = test_figures(self)
+
+    def _methods(self, archive: 'EntryArchive') -> None:
+        """Makes the test findable by its method in NOMAD's search, as
+        nomad-pv-stability-standards does for its standards: `outdoor stability test`
+        and the ISOS protocol applied."""
+        from nomad.datamodel.results import ELN, Results
+
+        if archive.results is None:
+            archive.results = Results()
+        if archive.results.eln is None:
+            archive.results.eln = ELN()
+        standard = self.applied_standard.name if self.applied_standard is not None else None
+        archive.results.eln.methods = [m for m in ('outdoor stability test', standard) if m]
 
     def combine(self, found: dict, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
         """Derives the combined data from `found`, the data of each outdoor file of
@@ -887,9 +895,7 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         values = {k: v for k, v in result.summary.items() if v is not None}
         self.summary = OutdoorSummary(
             location_code=module.LOCATION,
-            site_name=site_value(self.site, 'name')
-            or site_defaults_of(module).get('name')
-            or module.LOCATION,
+            site_name=site_name(self.site, module),
             sample_id=self.sample_id,
             time_zone=self.time_zone,
             **values,

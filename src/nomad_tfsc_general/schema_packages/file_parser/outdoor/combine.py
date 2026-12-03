@@ -7,8 +7,10 @@ from datetime import datetime, timezone
 import numpy as np
 
 from nomad_tfsc_general.schema_packages.file_parser.outdoor.common import (
+    MAX_GAP,
     OutdoorFileData,
     TimeSeries,
+    utc64,
 )
 
 #: Below this irradiance (W/m²) no efficiency is derived: the ratio is too noisy.
@@ -65,21 +67,7 @@ def clip(series: TimeSeries | None, start, end) -> TimeSeries | None:
     if series is None:
         return None
     times = series.absolute_times()
-    low = np.datetime64(start.astimezone(timezone.utc).replace(tzinfo=None), 'ms')
-    high = np.datetime64(end.astimezone(timezone.utc).replace(tzinfo=None), 'ms')
-    keep = (times >= low) & (times <= high)
-    if not keep.any():
-        return None
-    return concatenate(
-        [
-            TimeSeries(
-                start=series.start,
-                time=series.time[keep],
-                channels={k: v[keep] for k, v in series.channels.items()},
-                labels={k: [x for x, ok in zip(v, keep) if ok] for k, v in series.labels.items()},
-            )
-        ]
-    )
+    return series.subset((times >= utc64(start)) & (times <= utc64(end)))
 
 
 def interpolate(series: TimeSeries, channel: str, onto: TimeSeries) -> np.ndarray:
@@ -91,7 +79,7 @@ def interpolate(series: TimeSeries, channel: str, onto: TimeSeries) -> np.ndarra
     values = np.interp(at, x, y, left=np.nan, right=np.nan)
     # no values across long gaps
     index = np.clip(np.searchsorted(x, at), 1, max(len(x) - 1, 1))
-    gap = (x[index] - x[index - 1]) > 3600 * 1000
+    gap = (x[index] - x[index - 1]) > MAX_GAP * 1000
     values[gap & (at != x[index])] = np.nan
     return values
 
@@ -148,8 +136,6 @@ def combine(
 
 def _data_end(data: OutdoorFileData):
     """When the file's data end, for ordering files newest first."""
-    from datetime import datetime, timezone
-
     end = data.period()[1]
     return end or datetime.min.replace(tzinfo=timezone.utc)
 
