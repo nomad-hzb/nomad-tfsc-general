@@ -27,8 +27,8 @@ from nomad.datamodel.metainfo.annotations import (
 )
 from nomad.datamodel.metainfo.basesections import CompositeSystemReference
 from nomad.datamodel.metainfo.plot import PlotSection
-from nomad.metainfo import Datetime, MEnum, Quantity, SchemaPackage, Section, SubSection
-from nomad_pv_stability_standards.schema_packages.standard import AppliedStandard
+from nomad.metainfo import Datetime, MEnum, MProxy, Quantity, SchemaPackage, Section, SubSection
+from nomad_pv_stability_standards.schema_packages.standard import AppliedStandard, StabilityStandard
 
 from nomad_tfsc_general.schema_packages.file_parser.outdoor import (
     LOCATIONS,
@@ -109,6 +109,7 @@ class TFSC_General_OutdoorSite(EntryData):
                     'azimuth',
                     'time_zone',
                     'default_standard',
+                    'standard_entry',
                     'default_variant',
                     'description',
                 ]
@@ -159,9 +160,28 @@ class TFSC_General_OutdoorSite(EntryData):
         type=MEnum(*OUTDOOR_STANDARDS, m_descriptions=OUTDOOR_STANDARDS),
         description="""
         The ISOS outdoor protocol the site's tests follow. A new test applies it, with
-        `default_variant`.
+        `default_variant`. The full protocol is in the linked catalogue entry
+        (`standard_entry`).
         """,
         a_eln=eln(ELNComponentEnum.EnumEditQuantity),
+    )
+    standard_entry = Quantity(
+        type=StabilityStandard,
+        description="""
+        The protocol's entry in the ISOS catalogue (the published example upload "PV
+        stability standards (ISOS)"), with its full conditions. Empty: filled on save
+        with the catalogue entry of the `default_standard` name, where one is published,
+        and then it follows that name. Linked by hand, it wins: new tests apply it, and
+        where its name is ISOS-O-1, -2 or -3, `default_standard` is set to it.
+        """,
+        a_eln=eln(ELNComponentEnum.ReferenceEditQuantity),
+    )
+    standard_entry_found = Quantity(
+        type=str,
+        description="""
+        The catalogue entry the workflow linked by the name in `default_standard`; while
+        `standard_entry` holds it, the link follows that name.
+        """,
     )
     default_variant = Quantity(
         type=str,
@@ -192,8 +212,8 @@ class TFSC_General_OutdoorSite(EntryData):
 
     def normalize(self, archive: 'EntryArchive', logger: 'BoundLogger') -> None:
         """Fills empty fields from the location module where it has defaults (only
-        made-up sites do), checks the time zone and makes the site findable by its code
-        (as a lab ID)."""
+        made-up sites do), links the ISOS catalogue entry, checks the time zone and makes
+        the site findable by its code (as a lab ID)."""
         from nomad.datamodel.results import ELN, Results
 
         from nomad_tfsc_general.schema_packages.file_parser.outdoor import location
@@ -206,6 +226,7 @@ class TFSC_General_OutdoorSite(EntryData):
             quantity = self.m_def.all_quantities[key]
             if self.m_get(quantity) is None:
                 self.m_set(quantity, value)
+        self.link_standard(logger)
         self.time_zone = self.time_zone.strip() if self.time_zone else None
         if self.time_zone is None:
             logger.warning(
@@ -224,6 +245,42 @@ class TFSC_General_OutdoorSite(EntryData):
         if archive.results.eln is None:
             archive.results.eln = ELN()
         archive.results.eln.lab_ids = [module.LOCATION]
+
+    def link_standard(self, logger: 'BoundLogger') -> None:
+        """Links `standard_entry` to the catalogue entry of `default_standard` where it
+        is empty, and keeps a link made that way in step with the name. A link set by
+        hand wins: a different ISOS-O name replaces `default_standard`; any other name
+        is kept with a warning, and tests follow the link."""
+        found = self.standard_entry_found
+        if self.standard_entry is not None and found and proxy_value(self.standard_entry) == found:
+            if standard_name(self.standard_entry, logger) == self.default_standard:
+                return
+            self.standard_entry = None  # the name was changed: link that one instead
+        elif self.standard_entry is not None:
+            self.standard_entry_found = None  # set by hand
+            name = standard_name(self.standard_entry, logger)
+            if name is not None and name != self.default_standard:
+                if name in OUTDOOR_STANDARDS:
+                    logger.warning(
+                        'the linked catalogue entry has another name: default_standard is set to it',
+                        default_standard=self.default_standard,
+                        standard_entry=name,
+                    )
+                    self.default_standard = name
+                else:
+                    logger.warning(
+                        'the linked catalogue entry is not the default standard: new tests apply '
+                        'the linked entry',
+                        default_standard=self.default_standard,
+                        standard_entry=name,
+                    )
+            return
+        self.standard_entry_found = None
+        if self.default_standard:
+            reference = find_standard(self.default_standard, logger)
+            if reference is not None:
+                self.standard_entry = reference
+                self.standard_entry_found = reference
 
 
 class OutdoorSeries(ArchiveSection):
@@ -338,6 +395,11 @@ class OutdoorSummary(ArchiveSection):
     sample_id = Quantity(type=str, description='The device.')
     channel = Quantity(type=str, description='The measurement channel of the setup, e.g. `Ch04`.')
     logger_name = Quantity(type=str, description="The device's name as the logger wrote it.")
+    area = Quantity(
+        type=np.float64,
+        unit='cm^2',
+        description='The area the current density and the efficiency refer to.',
+    )
     time_zone = Quantity(type=str, description='The time zone of the site, for days and plots.')
     start = Quantity(type=Datetime, description='The first device data.')
     last_data = Quantity(type=Datetime, description='The last device data.')
@@ -583,14 +645,79 @@ def find_standard(name: str, logger: 'BoundLogger | None' = None) -> str | None:
     return _reference(hits[0]) if hits else None
 
 
-def applied_standard(written: str, logger: 'BoundLogger') -> AppliedStandard:
-    """`ISOS-O-3 (MPP)` as an applied standard referencing the catalogue's `ISOS-O-3`
-    with the variant `MPP`; the name alone where the catalogue is not found."""
-    name, variant = split_standard(written)
+def proxy_value(reference) -> str | None:
+    """A reference as it is stored, e.g. `../uploads/<upload>/archive/<entry>#data`;
+    `None` for a section that is not a proxy."""
+    return getattr(reference, 'm_proxy_value', None) if isinstance(reference, MProxy) else None
+
+
+def _resolved(reference, logger: 'BoundLogger | None'):
+    """The section a reference points to, or `None` where it cannot be read."""
+    if not isinstance(reference, MProxy):
+        return reference
+    try:
+        return reference.m_proxy_resolve()
+    except Exception as error:
+        if logger is not None:
+            logger.warning('could not read the linked ISOS catalogue entry', exc_info=error)
+        return None
+
+
+def standard_name(reference, logger: 'BoundLogger | None') -> str | None:
+    """The name of a referenced catalogue entry, e.g. `ISOS-O-3`; `None` where it
+    cannot be read."""
+    return site_value(_resolved(reference, logger), 'name')
+
+
+def standard_link(reference, logger: 'BoundLogger | None') -> str | None:
+    """A referenced catalogue entry as a reference that holds from any upload."""
+    value = proxy_value(reference)
+    if value and value.startswith('../uploads/'):
+        return value
+    section = _resolved(reference, logger)
+    metadata = getattr(section.m_root(), 'metadata', None) if section is not None else None
+    if metadata is not None and metadata.upload_id and metadata.entry_id:
+        return f'../uploads/{metadata.upload_id}/archive/{metadata.entry_id}#data'
+    return value
+
+
+def applied_standard(name: str, variant: str | None, logger: 'BoundLogger') -> AppliedStandard:
+    """The standard `name` with the choices `variant` as an applied standard
+    referencing the catalogue's entry of that name; the name alone where the catalogue
+    is not found."""
     reference = find_standard(name, logger)
     if reference is None:
         logger.warning('no visible ISOS catalogue entry of this name', standard=name)
     return AppliedStandard(name=name, variant=variant, standard=reference)
+
+
+def site_standard(site, module, logger: 'BoundLogger') -> AppliedStandard | None:
+    """The standard a new test of the site applies: the site's linked catalogue entry,
+    else the site's `default_standard` (looked up by name), else the location module's
+    default; with the site's `default_variant`. `None` where there is none."""
+    name, variant = site_value(site, 'default_standard'), site_value(site, 'default_variant')
+    if not name and getattr(module, 'DEFAULT_STANDARD', None):
+        name, variant = split_standard(module.DEFAULT_STANDARD)
+    entry = site_value(site, 'standard_entry')
+    link = standard_link(entry, logger) if entry is not None else None
+    if link is not None:
+        return AppliedStandard(name=standard_name(entry, logger) or name, variant=variant, standard=link)
+    return applied_standard(name, variant, logger) if name else None
+
+
+def relink_standard(applied: AppliedStandard, site, logger: 'BoundLogger') -> None:
+    """Fills the missing catalogue link of an applied standard that has a name: the
+    site's linked entry where it has this name, else the catalogue's entry of the name.
+    Changes nothing else."""
+    if applied.standard is not None or not applied.name:
+        return
+    entry = site_value(site, 'standard_entry')
+    if entry is not None and standard_name(entry, logger) == applied.name:
+        applied.standard = standard_link(entry, logger)
+    else:
+        applied.standard = find_standard(applied.name, logger)
+    if applied.standard is not None:
+        logger.info('linked the applied standard to the ISOS catalogue', standard=applied.name)
 
 
 class TFSC_General_OutdoorFile(BaseMeasurement, PlotSection, EntryData):
@@ -789,8 +916,10 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
     applied_standard = SubSection(
         section_def=AppliedStandard,
         description="""
-        The ISOS protocol the test follows, with the choices made. Set from the site's
-        default where empty; edits stay.
+        The ISOS protocol the test follows, with the choices made. Set from the site
+        entry where empty (its linked catalogue entry, else its default standard); edits
+        stay. A missing link to the catalogue entry is looked up again on each
+        processing, by the name.
         """,
     )
     environment = SubSection(section_def=OutdoorEnvironment)
@@ -823,12 +952,10 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
         if found is not None:
             self.combine(found, archive, logger)
 
-        default = getattr(module, 'DEFAULT_STANDARD', None)
-        if site_value(self.site, 'default_standard'):
-            variant = site_value(self.site, 'default_variant')
-            default = site_value(self.site, 'default_standard') + (f' ({variant})' if variant else '')
-        if self.applied_standard is None and default:
-            self.applied_standard = applied_standard(default, logger)
+        if self.applied_standard is None:
+            self.applied_standard = site_standard(self.site, module, logger)
+        elif self.applied_standard.standard is None:
+            relink_standard(self.applied_standard, self.site, logger)
         if self.applied_standard is not None:
             # added or changed after NOMAD normalized the sub-sections
             self.applied_standard.normalize(archive, logger)
@@ -928,6 +1055,7 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
             sample_id=self.sample_id,
             channel=test.channel,
             logger_name=test.logger_name,
+            area=test.area,
             time_zone=self.time_zone,
             **values,
         )

@@ -85,13 +85,38 @@ def page():
                     html.Summary('Filters: keep only device points inside these ranges'),
                     html.Div(id='filter-rows', className='filter-rows', children=[]),
                     html.Button('+ Add filter', id='add-filter', n_clicks=0, className='add'),
+                    html.Div(
+                        className='filter extreme',
+                        children=[
+                            html.Span('Show the sample with the'),
+                            dcc.RadioItems(
+                                id='extreme-kind',
+                                options=[
+                                    {'label': 'highest', 'value': 'max'},
+                                    {'label': 'lowest', 'value': 'min'},
+                                ],
+                                value='max',
+                                inline=True,
+                                className='extreme-kind',
+                            ),
+                            dcc.Dropdown(
+                                id='extreme-quantity',
+                                placeholder='Quantity',
+                                className='filter-quantity',
+                            ),
+                        ],
+                    ),
                     html.P(
                         'Add a filter, choose a quantity of the chosen samples and set a minimum, '
                         "a maximum or both; the fields show the data's range. Points must pass all "
                         'filters. The weather stays as context; a quantity a device does not have '
                         '(e.g. FF with MPP tracking) does not filter it. Daily values, degradation '
                         'and T95/T80 are derived again from the kept points, with the first day '
-                        'with enough of them as reference.',
+                        'with enough of them as reference. "Show the sample with the highest/'
+                        'lowest" looks among the chosen samples (all of the chosen sites if none '
+                        'are chosen), in the chosen period and after the filters, names the '
+                        'sample, the value and its time, and shows only that sample; clear the '
+                        'quantity to show all again.',
                         className='note',
                     ),
                 ],

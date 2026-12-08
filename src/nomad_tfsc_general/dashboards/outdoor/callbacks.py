@@ -25,6 +25,7 @@ OVERVIEW_COLUMNS = {
     'channel': ('Channel', 'channel', None),
     'start': ('Start', 'start', None),
     'last_data': ('Last data', 'last_data', None),
+    'area': ('Area (cm²)', 'area', 1),
     'days': ('Days', 'days_outdoors', 1),
     'source': ('Efficiency from', 'efficiency_source', None),
     'reference': ('Reference PCE (%)', 'reference_efficiency', 1),
@@ -93,11 +94,13 @@ def register(app) -> None:
 
     @app.callback(
         Output({'type': 'filter-quantity', 'index': ALL}, 'options'),
+        Output('extreme-quantity', 'options'),
         Input('samples', 'value'),
         State({'type': 'filter-quantity', 'index': ALL}, 'id'),
     )
     def filter_options(samples, ids):
-        return [_quantity_options(samples)] * len(ids)
+        options = _quantity_options(samples)
+        return [options] * len(ids), options
 
     @app.callback(
         Output({'type': 'filter-min', 'index': MATCH}, 'placeholder'),
@@ -122,25 +125,38 @@ def register(app) -> None:
         Input({'type': 'filter-quantity', 'index': ALL}, 'value'),
         Input({'type': 'filter-min', 'index': ALL}, 'value'),
         Input({'type': 'filter-max', 'index': ALL}, 'value'),
+        Input('extreme-quantity', 'value'),
+        Input('extreme-kind', 'value'),
         Input('tests', 'data'),
     )
-    def render(tab, samples, sites, start, end, quantities, lows, highs, _entry_ids):  # noqa: PLR0913, PLR0917  (Dash: one argument per input)
+    def render(tab, samples, sites, start, end, quantities, lows, highs, extreme, kind, _entry_ids):  # noqa: PLR0913, PLR0917  (Dash: one argument per input)
         user_id = data.current_user_id()
         if user_id is None:
             return html.P('Log in to NOMAD to see your outdoor tests.')
         try:
-            if tab == 'overview':
-                return _overview(_in_sites(_rows(user_id), sites))
-            tests = _selected(user_id, samples or [])
-            if not tests:
-                return html.P('Choose one or more samples above.')
             period = _period(start, end)
             set_ranges = filters.ranges(list(zip(quantities, lows, highs)))
-            content = _TABS[tab](tests, period, set_ranges)
-            if not set_ranges:
-                return content
-            note = html.P(f'Filtered: {filters.describe(set_ranges)}', className='note')
-            return html.Div([note, content])
+            notes = []
+            if set_ranges:
+                notes.append(html.P(f'Filtered: {filters.describe(set_ranges)}', className='note'))
+            tests = _selected(user_id, samples or [])
+            found = None
+            if extreme:
+                candidates = tests or _selected(
+                    user_id, [r['entry_id'] for r in _in_sites(_rows(user_id), sites)]
+                )
+                found = _extreme(candidates, extreme, kind, period, set_ranges)
+                notes.append(_extreme_note(found, extreme, kind, len(candidates)))
+                if found is not None:
+                    tests = [found[0]]
+            if tab == 'overview':
+                highlight = found[0].ref.entry_id if found is not None else None
+                content = _overview(_in_sites(_rows(user_id), sites), highlight)
+            elif not tests:
+                content = html.P('Choose one or more samples above.')
+            else:
+                content = _TABS[tab](tests, period, set_ranges)
+            return html.Div([*notes, content]) if notes else content
         except Exception:
             logger.exception('could not draw the outdoor dashboard')
             return html.P('This view could not be drawn; see the server log.')
@@ -177,9 +193,12 @@ def _row(ref: data.TestRef) -> dict:
     return row
 
 
-def _overview(rows: list[dict]):
+def _overview(rows: list[dict], highlight: str | None = None):
     if not rows:
         return html.P('No outdoor tests to show.')
+    marked = (
+        [{'if': {'filter_query': f'{{entry_id}} = "{highlight}"'}, 'fontWeight': 'bold'}] if highlight else []
+    )
     columns = [{'name': header, 'id': column} for column, (header, _, _) in OVERVIEW_COLUMNS.items()]
     columns.append({'name': 'Entry', 'id': 'link', 'presentation': 'markdown'})
     return dash_table.DataTable(
@@ -193,6 +212,7 @@ def _overview(rows: list[dict]):
         style_table={'overflowX': 'auto'},
         style_cell={'textAlign': 'left', 'padding': '4px 8px'},
         style_header={'fontWeight': 'bold'},
+        style_data_conditional=marked,
     )
 
 
@@ -218,16 +238,19 @@ def _timeseries(tests, period, set_ranges):
         environment = _clip(test.environment, period, zone)
         if environment is not None and test.location_code not in environments:
             environments.add(test.location_code)
-            named.append((test.site_name, environment, zone))
+            named.append((test.site_name, environment, zone, _meta(None, test)))
+        meta = _meta(test.label, test)
         tracking = filters.apply(_clip(test.tracking, period, zone), test.environment, set_ranges)
         if tracking is not None:
-            named.append((f'{test.label} tracking', tracking, zone))
+            named.append((f'{test.label} tracking', tracking, zone, meta))
         jv = filters.apply(_clip(test.jv_parameters, period, zone), test.environment, set_ranges)
         if jv is not None:
             if environment is not None:
                 jv = without_irradiance(jv)
-            named += [(name, series, zone) for name, series in by_direction([(f'{test.label} J–V', jv)])]
-    return _graph(stacked_figure(named, TEST_ROWS + JV_DETAIL_ROWS, _zone_of(tests[0])))
+            split = by_direction([(f'{test.label} J–V', jv)])
+            named += [(name, series, zone, meta) for name, series in split]
+    figure = stacked_figure(named, TEST_ROWS + JV_DETAIL_ROWS, _zone_of(tests[0]), isolate=True)
+    return _isolating_graph(figure)
 
 
 def _degradation(tests, period, set_ranges):
@@ -266,6 +289,36 @@ def _degradation(tests, period, set_ranges):
     return html.Div([_graph(degradation_figure(named)), table, note])
 
 
+def _extreme(tests, name: str, kind: str, period, set_ranges):
+    """The test with the highest or lowest device value of `name` in the chosen period
+    and after the value filters: `(test, value, series, index)` or `None`."""
+
+    def prepare(test, series):
+        return filters.apply(_clip(series, period, _zone_of(test)), test.environment, set_ranges)
+
+    return filters.extreme(tests, name, kind, prepare)
+
+
+def _extreme_note(found, name: str, kind: str, compared: int):
+    word = 'Highest' if kind == 'max' else 'Lowest'
+    among = f'among {compared} sample{"s" if compared != 1 else ""}'
+    if found is None:
+        return html.P(f'{word} {filters.label(name)}: no values {among}.', className='note')
+    test, value, series, index = found
+    zone = _zone_of(test)
+    when = series.local_times(zone)[index].strftime('%Y-%m-%d %H:%M')
+    return html.P(
+        [
+            f'{word} {filters.label(name)} {among}: ',
+            html.B(f'{value:.4g}'),
+            ' in ',
+            html.B(test.label),
+            f' at {when} ({zone}). Only this sample is shown; clear the quantity to show all.',
+        ],
+        className='note',
+    )
+
+
 def _hours(seconds) -> str:
     return f'{seconds / 3600:.1f}' if seconds is not None else 'not reached'
 
@@ -289,12 +342,17 @@ def _daily(tests, period, set_ranges):
     from nomad_tfsc_general.schema_packages.outdoor_plots import DAILY_ROWS, stacked_figure
 
     named = [
-        (test.label, _clip(_analysis_of(test, set_ranges)[0], period, _zone_of(test)), _zone_of(test))
+        (
+            test.label,
+            _clip(_analysis_of(test, set_ranges)[0], period, _zone_of(test)),
+            _zone_of(test),
+            _meta(test.label, test),
+        )
         for test in tests
     ]
     named = [item for item in named if item[1] is not None]
-    figure = stacked_figure(named, DAILY_ROWS, _zone_of(tests[0]), markers=True, lines=True)
-    return _graph(figure)
+    figure = stacked_figure(named, DAILY_ROWS, _zone_of(tests[0]), markers=True, lines=True, isolate=True)
+    return _isolating_graph(figure)
 
 
 def _correlations(tests, period, set_ranges):
@@ -435,5 +493,21 @@ def _local_text(value: str, zone: str | None) -> str:
         return value[:16].replace('T', ' ')
 
 
-def _graph(figure: dict):
-    return dcc.Graph(figure=figure, config={'displaylogo': False, 'responsive': True})
+def _graph(figure: dict, class_name: str | None = None):
+    return dcc.Graph(figure=figure, config={'displaylogo': False, 'responsive': True}, className=class_name)
+
+
+def _meta(sample: str | None, test: data.TestData) -> dict:
+    """What `isolate.js` reads of a trace: its sample (`None` for the weather) and site."""
+    return {'sample': sample, 'site': test.location_code or test.site_name}
+
+
+def _isolating_graph(figure: dict):
+    """A figure without legend, whose samples `assets/isolate.js` shows one at a time."""
+    note = html.P(
+        'Hover a point to see its sample. Click a point to show only its sample, with the '
+        'weather of its site; click it again, or double-click the plot, to show all. Each '
+        'sample has one colour; its tracking and J–V scans differ by line and marker.',
+        className='note',
+    )
+    return html.Div([note, _graph(figure, 'isolating')])

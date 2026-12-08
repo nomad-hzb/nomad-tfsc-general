@@ -93,6 +93,23 @@ LIFETIME_LEVELS = {'T95': 0.95, 'T80': 0.80}
 
 TRANSPARENT = 'rgba(0, 0, 0, 0)'
 
+#: The colours of the samples where a figure has no legend (Plotly's default colours).
+COLOURS = [
+    '#636efa',
+    '#ef553b',
+    '#00cc96',
+    '#ab63fa',
+    '#ffa15a',
+    '#19d3f3',
+    '#ff6692',
+    '#b6e880',
+    '#ff97ff',
+    '#fecb52',
+]
+#: How the traces of one sample in one row differ, e.g. tracking and J–V scans.
+DASHES = ['solid', 'dot', 'dash', 'dashdot', 'longdash']
+SYMBOLS = ['circle', 'square', 'diamond', 'triangle-up', 'x']
+
 
 # The entries' figures
 
@@ -210,30 +227,50 @@ def stacked_figure(
     zone: str,
     markers: bool = False,
     lines: bool = False,
+    isolate: bool = False,
 ) -> dict:
     """Stacked rows with a shared time axis: the rows of `rows` that any series has
     data for; one trace per series and channel. Lines break at gaps longer than
     `MAX_GAP`; `markers` draws points, with `lines` also lines.
 
-    Times are drawn as local clock times: each item of `named` is `(name, series)` or
-    `(name, series, zone)`, and each series is drawn in its own zone (default `zone`),
-    the one its files were read in, so it shows the times the files hold. Series of
-    sites in different zones share the axis in their local times."""
+    Times are drawn as local clock times: each item of `named` is `(name, series)`,
+    `(name, series, zone)` or `(name, series, zone, meta)`, and each series is drawn in
+    its own zone (default `zone`), the one its files were read in, so it shows the
+    times the files hold. Series of sites in different zones share the axis in their
+    local times.
+
+    With `isolate` (the dashboard) there is no legend: each sample has one colour, its
+    traces in a row differ by dash and marker, and each trace carries its `meta`
+    (`{'sample': …, 'site': …}`; `sample` is `None` for the weather), which the
+    dashboard's `isolate.js` uses to show one sample when a point is clicked."""
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
-    named = [(item[0], item[1], item[2] if len(item) > 2 else zone) for item in named]
+    named = [
+        (
+            item[0],
+            item[1],
+            item[2] if len(item) > 2 else zone,
+            item[3] if len(item) > 3 else {'sample': item[0], 'site': None},
+        )
+        for item in named
+    ]
+    colours = {}
+    for _, _, _, meta in named:
+        key = _colour_key(meta)
+        colours.setdefault(key, COLOURS[len(colours) % len(COLOURS)])
     shown = [
         (title, channels)
         for title, channels in rows
-        if any(has_values(series, c) for _, series, _ in named for c in channels)
+        if any(has_values(series, c) for _, series, _, _ in named for c in channels)
     ]
     if not shown:
         return _empty_figure()
     figure = make_subplots(rows=len(shown), cols=1, shared_xaxes=True, vertical_spacing=0.04)
     mode = 'lines+markers' if markers and lines else ('markers' if markers else 'lines')
     for row, (title, channels) in enumerate(shown, start=1):
-        for name, series, series_zone in named:
+        in_row = {}  # traces of each sample in this row so far
+        for name, series, series_zone, meta in named:
             index = _thinned(len(series.time))
             times = local_times(series, series_zone, index)
             for channel in channels:
@@ -241,17 +278,26 @@ def stacked_figure(
                     continue
                 label = ' '.join(filter(None, [name, NAMES.get(channel) if len(channels) > 1 else None]))
                 x, y = _broken(times, series.time[index], series.channels[channel][index], mode)
+                line, marker, extra = dict(width=1.5), dict(size=6), {}
+                if isolate:
+                    key = _colour_key(meta)
+                    place = in_row.get(key, 0)
+                    in_row[key] = place + 1
+                    line.update(color=colours[key], dash=DASHES[place % len(DASHES)])
+                    marker.update(color=colours[key], symbol=SYMBOLS[place % len(SYMBOLS)])
+                    extra = dict(meta=meta, showlegend=False)
+                else:
+                    extra = dict(legendgroup=label, showlegend=row == _first_row(shown, series, channel))
                 figure.add_trace(
                     go.Scatter(
                         x=x,
                         y=y,
                         name=label or title,
-                        legendgroup=label,
-                        showlegend=row == _first_row(shown, series, channel),
                         mode=mode,
-                        line=dict(width=1.5),
-                        marker=dict(size=6),
+                        line=line,
+                        marker=marker,
                         connectgaps=False,
+                        **extra,
                     ),
                     row=row,
                     col=1,
@@ -266,10 +312,12 @@ def stacked_figure(
         nticks=8,
         tickangle=0,
     )
-    zones = sorted({series_zone for _, _, series_zone in named})
+    zones = sorted({series_zone for _, _, series_zone, _ in named})
     axis = f'Local time ({zones[0]})' if len(zones) == 1 else f'Local time at each site ({", ".join(zones)})'
     figure.update_xaxes(title_text=axis, row=len(shown), col=1)
     _layout(figure, height=ROW_HEIGHT * len(shown) + FRAME_HEIGHT)
+    if isolate:
+        figure.update_layout(showlegend=False)
     return figure.to_plotly_json()
 
 
@@ -501,6 +549,11 @@ def _broken(times: list[str], seconds: np.ndarray, values: np.ndarray, mode: str
             x_out.append(t)
             y_out.append(None)
     return x_out, y_out
+
+
+def _colour_key(meta: dict) -> str:
+    """What a trace takes its colour from: its sample, else its site's weather."""
+    return meta.get('sample') or f'site {meta.get("site")}'
 
 
 def _first_row(shown, series, channel) -> int:
