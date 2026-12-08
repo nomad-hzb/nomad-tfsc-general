@@ -36,7 +36,7 @@ weekly upload (one per sample and site)
 
 | Entry | Who makes it | What it holds |
 | --- | --- | --- |
-| Site (`TFSC_General_OutdoorSite`) | a user, once per site, in the ELN | location code, name, latitude/longitude/altitude, tilt and azimuth of the rack, **time zone**, default ISOS protocol |
+| Site (`TFSC_General_OutdoorSite`) | a user, once per site, in the ELN | location code, name, latitude/longitude/altitude, tilt and azimuth of the rack, **time zone**, default ISOS protocol and its catalogue entry |
 | File (`TFSC_General_OutdoorFile`) | the parser, one per data file | the file's series in NOMAD units: weather, MPP tracking and/or J–V parameters, per device |
 | Test (`TFSC_General_OutdoorStabilityTest`) | the parser, one per device, in `outdoor_tests/` | the device's series over all files, the weather of the same period, daily values, normalized efficiency, T95/T80, a searchable summary, the applied ISOS protocol |
 
@@ -48,6 +48,37 @@ entries have the same code, a published one wins, then the oldest.
 A test is linked to its **sample** by the sample ID taken from the file name: the sample
 entry with this lab ID. If the sample entry is uploaded later, the link is made the next
 time the test is processed, i.e. with the next weekly file.
+
+## The ISOS protocol of a test
+
+Each site entry says which ISOS outdoor protocol its tests follow: **ISOS-O-1** (J–V
+scans under a solar simulator), **ISOS-O-2** (J–V scans under sunlight) or **ISOS-O-3**
+(MPP tracking under sunlight, J–V scans under a solar simulator from time to time). The
+dropdown **Default standard** picks one; **Default variant** holds choices among the
+protocol's options, e.g. the load between scans for ISOS-O-1 and -2.
+
+The full protocols (all conditions, with the references to the ISOS paper) are entries of
+the **ISOS catalogue**, an example upload of the FAIRmat package
+nomad-pv-stability-standards. The site entry's field **Standard entry** links to the
+catalogue entry of its protocol:
+
+- Left empty, it is filled when the site is saved, with the published catalogue entry of
+  the dropdown's protocol. If the dropdown is changed later, the link follows it.
+- Set by hand, the link wins. If it points to another ISOS-O protocol, the dropdown is
+  set to match. If it points to a protocol that is not in the dropdown, the dropdown
+  stays and the site's log shows a warning; new tests follow the link.
+
+A new test takes the protocol from its site entry: the linked catalogue entry, else the
+protocol named in the dropdown, looked up in the catalogue. If no catalogue entry is
+found, the test keeps the protocol's name without a link and looks for the entry again
+every time it is processed, so the link appears once the catalogue is published. The
+protocol and variant written in a test are never changed afterwards; edit them in the
+test entry.
+
+**Once per Oasis, an administrator** creates the example upload "PV stability standards
+(ISOS)" and publishes it (or shares it with everyone). Afterwards, save each site entry
+again, so that it links its catalogue entry, and reprocess the outdoor uploads (or wait
+for the next weekly file), so that the tests link it too.
 
 ## Reading the files
 
@@ -212,7 +243,8 @@ a plot looks the same in both.
 - **nomad-pv-stability-standards** (FAIRmat): the only import is `AppliedStandard`.
   Every test records which ISOS outdoor protocol it follows (ISOS-O-1, -2 or -3, taken
   from the site entry) and links to the protocol's catalogue entry when that catalogue
-  is published in the Oasis.
+  is published in the Oasis. The site entry links the catalogue entry as well (see "The
+  ISOS protocol of a test").
 - **nomad-ready-pv** (FAIRmat): nothing is imported. Its ideas were taken over: one
   reading module per institution or site, the way it finds a standard by name, its plot
   settings for the new GUI, and its rule for times without a zone.
