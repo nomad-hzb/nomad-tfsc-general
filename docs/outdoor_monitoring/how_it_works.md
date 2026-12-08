@@ -220,11 +220,26 @@ monitoring"). It uses the GUI's login and shows only tests the user may see (own
 shared, published). Filters: sites, samples, period, and any number of value filters.
 Tabs:
 
-- *Overview*: a table of all tests (start, days outdoors, PCE source, reference and
-  latest PCE, latest normalized, T95, T80, insolation, energy) with a link to each test
-  entry,
+- *Overview*: a table of all tests (sample, site, logger name, channel, start, last
+  data, device area, days outdoors, PCE source, reference and latest PCE, latest
+  normalized, T95, T80, insolation, energy) with a link to each test entry,
 - *Time series*, *Degradation*, *Daily*, *Correlations* (light panel and efficiency
   against irradiance and temperature).
+
+*Time series* and *Daily* have no legend: each sample has one colour, and its tracking
+and J–V scans (or two temperatures) differ by line and marker. Hovering a point names
+its sample; clicking a point shows only that sample, with the weather of its site, and
+greys out the rest. Clicking it again, or double-clicking the plot, shows all again.
+This happens in the browser only, with no request to NOMAD. A single click takes effect
+after a short pause (Plotly's double-click time), so that a double-click is not mistaken
+for two clicks.
+
+Below the value filters, *Show the sample with the highest/lowest …* takes one of the
+same quantities. It looks among the chosen samples (all tests of the chosen sites if
+none are chosen), only in the chosen period and only at the points the value filters
+keep. A note names the value, the sample and the local time of that point; the plots
+then show only that sample, and the overview lists all tests with that sample in bold.
+Clearing the quantity shows all again.
 
 The heavy work is done once, when the weekly file is processed. The dashboard only reads
 the stored results and keeps them in memory until the test is processed again, so it

@@ -78,3 +78,5 @@ a { color: var(--primary); }
 .remove, .add { border: 1px solid var(--line); border-radius: 4px; background: transparent;
   color: var(--text); cursor: pointer; padding: 5px 10px; }
 .add { color: var(--primary); border-color: var(--primary); }
+.extreme { flex-wrap: wrap; margin-top: 6px; }
+.extreme-kind label { margin-right: 10px; }

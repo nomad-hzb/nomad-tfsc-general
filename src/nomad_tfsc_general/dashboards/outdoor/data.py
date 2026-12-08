@@ -130,7 +130,9 @@ def test_data(ref: TestRef) -> TestData:
 
 @lru_cache(maxsize=1024)
 def _summary(ref: TestRef) -> tuple:
-    data = _read(ref, ['summary'])['summary'] or {}
+    parts = _read(ref, ['summary', 'device/area'])
+    data = dict(parts['summary'] or {})
+    data.setdefault('area', parts['device/area'])  # tests processed before the summary had it
     return tuple(data.items())
 
 
@@ -159,7 +161,8 @@ def _test_data(ref: TestRef) -> TestData:
 
 def _read(ref: TestRef, keys: list[str]) -> dict:
     """The parts `keys` of the test's `data`, as JSON, in one read of the archive;
-    `None` for a part it has not. Only these parts are read from disk."""
+    `None` for a part it has not. A key may be a path, e.g. `device/area`. Only these
+    parts are read from disk."""
     from nomad.archive import to_json
     from nomad.files import UploadFiles
 
@@ -167,7 +170,9 @@ def _read(ref: TestRef, keys: list[str]) -> dict:
     with UploadFiles.get(ref.upload_id).read_archive(ref.entry_id) as reader:
         data = reader[ref.entry_id]['data']
         for key in keys:
-            value = data[key] if key in data else None
+            value = data
+            for name in key.split('/'):
+                value = value[name] if hasattr(value, 'keys') and name in value else None
             parts[key] = to_json(value) if hasattr(value, 'keys') else value
     return parts
 

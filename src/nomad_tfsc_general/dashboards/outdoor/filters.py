@@ -96,6 +96,30 @@ def span(tests, name: str) -> tuple[float, float] | None:
     return (float(min(lows)), float(max(highs))) if lows else None
 
 
+def extreme(tests, name: str, kind: str, prepare=None):
+    """The device point with the largest (`kind='max'`) or smallest (`'min'`) value of
+    `name` among `tests`: `(test, value, series, index)`, or `None` if no test has
+    values of it. `prepare(test, series)` gives the part of a series to look at (the
+    chosen period, the value filters); the whole series by default."""
+    best = None
+    for test in tests:
+        for whole in (test.tracking, test.jv_parameters):
+            series = prepare(test, whole) if whole is not None and prepare is not None else whole
+            if series is None:
+                continue
+            values = values_of(series, test.environment, name)
+            if values is None:
+                continue
+            values = np.asarray(values, dtype=np.float64)
+            if not np.isfinite(values).any():
+                continue
+            index = int(np.nanargmax(values) if kind == 'max' else np.nanargmin(values))
+            value = float(values[index])
+            if best is None or (value > best[1] if kind == 'max' else value < best[1]):
+                best = (test, value, series, index)
+    return best
+
+
 def ranges(rows: list) -> list[tuple[str, float | None, float | None]]:
     """The filters the user set, from rows of `(quantity, low, high)`, without those
     with no quantity or neither bound."""

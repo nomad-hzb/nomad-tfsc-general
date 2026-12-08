@@ -395,6 +395,11 @@ class OutdoorSummary(ArchiveSection):
     sample_id = Quantity(type=str, description='The device.')
     channel = Quantity(type=str, description='The measurement channel of the setup, e.g. `Ch04`.')
     logger_name = Quantity(type=str, description="The device's name as the logger wrote it.")
+    area = Quantity(
+        type=np.float64,
+        unit='cm^2',
+        description='The area the current density and the efficiency refer to.',
+    )
     time_zone = Quantity(type=str, description='The time zone of the site, for days and plots.')
     start = Quantity(type=Datetime, description='The first device data.')
     last_data = Quantity(type=Datetime, description='The last device data.')
@@ -1050,6 +1055,7 @@ class TFSC_General_OutdoorStabilityTest(PlotSection, EntryData):
             sample_id=self.sample_id,
             channel=test.channel,
             logger_name=test.logger_name,
+            area=test.area,
             time_zone=self.time_zone,
             **values,
         )
